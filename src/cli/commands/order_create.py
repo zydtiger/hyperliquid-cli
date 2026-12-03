@@ -12,6 +12,7 @@ from exchange import HyperliquidClient
 from models.api import ExchangeError
 from models.config import Config, NetworkType
 from models.order import (
+    BracketOrderResult,
     LimitOrder,
     MarketOrder,
     OrderResult,
@@ -35,6 +36,7 @@ from .parsers import (
     parse_positive_decimal,
     parse_trigger_type,
     validate_quantity_precision,
+    validate_tp_sl_orders,
 )
 
 
@@ -58,12 +60,12 @@ def _render_order_human(result: Any, _config: Config) -> None:
             print(formatter.format(child))
         return
 
-    if isinstance(result, dict) and "primary" in result:
-        print(formatter.format(result["primary"]))
-        for item in result.get("trigger_results", []):
+    if isinstance(result, BracketOrderResult):
+        print(formatter.format(result.primary))
+        for item in result.trigger_results:
             print()
-            print(f"{item['label']}:")
-            print(formatter.format(item["result"]))
+            print(f"{item.label}:")
+            print(formatter.format(item.result))
 
 
 def register_order_create_command(app: typer.Typer) -> None:
@@ -150,6 +152,17 @@ def register_order_create_command(app: typer.Typer) -> None:
 
             parsed_tp = parse_positive_decimal(tp, "--tp") if tp is not None else None
             parsed_sl = parse_positive_decimal(sl, "--sl") if sl is not None else None
+            try:
+                validate_tp_sl_orders(
+                    parsed_side,
+                    parsed_price,
+                    parsed_tp,
+                    parsed_sl,
+                    reduce_only=reduce_only,
+                    has_primary_trigger=parsed_trigger is not None,
+                )
+            except ValueError as exc:
+                raise CliValidationError(str(exc)) from exc
 
             parsed.update(
                 {
@@ -198,20 +211,18 @@ def register_order_create_command(app: typer.Typer) -> None:
                     "metadata": metadata,
                 }
 
+            if children:
+                bracket_result = client.submit_bracket_order(primary, children)
+                if not bracket_result.primary.success:
+                    raise ExchangeError(
+                        bracket_result.primary.error or bracket_result.primary.message
+                    )
+                return bracket_result
+
             primary_result = _submit_one(client, primary)
             if not primary_result.success:
                 raise ExchangeError(primary_result.error or primary_result.message)
-
-            if not children:
-                return primary_result
-
-            trigger_results = [
-                {"label": label, "result": _submit_one(client, child)} for label, child in children
-            ]
-            return {
-                "primary": primary_result,
-                "trigger_results": trigger_results,
-            }
+            return primary_result
 
         run_command(
             "order",

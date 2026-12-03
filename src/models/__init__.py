@@ -44,6 +44,7 @@ from .config import (
 )
 from .margin import IsolatedMarginUpdateRequest, IsolatedMarginUpdateResult
 from .order import (
+    BracketOrderResult,
     CancelOrderRequest,
     LimitOrder,
     MarketOrder,
@@ -56,6 +57,7 @@ from .order import (
     OrderTif,
     OrderTrigger,
     OrderType,
+    TriggerOrderResultItem,
     TriggerType,
 )
 from .portfolio import (
@@ -86,6 +88,7 @@ __all__ = [
     "AgentConfig",
     "AllocationBucket",
     "BalanceInfo",
+    "BracketOrderResult",
     "CancelOrderRequest",
     "CoinMetadata",
     "Config",
@@ -137,6 +140,7 @@ __all__ = [
     "Ticker",
     "TodayTradeSummary",
     "TradingConfig",
+    "TriggerOrderResultItem",
     "TriggerType",
     "WatchCandle",
     "WatchInterval",

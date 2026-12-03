@@ -17,6 +17,7 @@ from models.config import Config
 from models.leverage import LeverageResult
 from models.margin import IsolatedMarginUpdateResult
 from models.order import (
+    BracketOrderResult,
     LimitOrder,
     MarketOrder,
     OrderInfo,
@@ -26,6 +27,7 @@ from models.order import (
     OrderTif,
     OrderTrigger,
     OrderType,
+    TriggerOrderResultItem,
     TriggerType,
 )
 
@@ -148,6 +150,27 @@ class FakeWriteClient:
             message="Limit order resting",
         )
 
+    def submit_bracket_order(
+        self, primary: MarketOrder | LimitOrder, children: list[tuple[str, MarketOrder]]
+    ) -> BracketOrderResult:
+        self.calls.append(("submit_bracket_order", (primary, children)))
+        return BracketOrderResult(
+            primary=OrderResult(
+                success=True, order_id=5002, status=OrderStatus.OPEN, message="accepted"
+            ),
+            trigger_results=[
+                TriggerOrderResultItem(
+                    label=label,
+                    result=OrderResult(
+                        success=True,
+                        status=OrderStatus.OPEN,
+                        message=f"{label} is waiting for primary order fill",
+                    ),
+                )
+                for label, _ in children
+            ],
+        )
+
     def cancel_order(self, order_id: int | str) -> OrderResult:
         self.calls.append(("cancel_order", order_id))
         return OrderResult(
@@ -257,7 +280,7 @@ def test_order_dry_run_rejects_bad_size_precision(write_clients: list[FakeWriteC
     assert "size_decimals=2" in payload["error"]["message"]
 
 
-def test_order_live_submits_limit_trigger_and_tp_sl(
+def test_order_live_submits_standalone_limit_trigger(
     write_clients: list[FakeWriteClient],
 ) -> None:
     result = runner.invoke(
@@ -276,8 +299,6 @@ def test_order_live_submits_limit_trigger_and_tp_sl(
             "stop",
             "--trigger-price",
             "3150",
-            "--tp",
-            "2800",
             "--address",
             TEST_ADDRESS,
             "--json",
@@ -286,22 +307,110 @@ def test_order_live_submits_limit_trigger_and_tp_sl(
 
     assert result.exit_code == 0
     payload = json.loads(result.stdout)
-    assert payload["data"]["primary"]["order_id"] == 5002
-    assert len(payload["data"]["trigger_results"]) == 1
-    assert write_clients[0].calls[0] == (
-        "submit_limit_order",
-        LimitOrder(
-            coin="ETH",
-            side=OrderSide.SELL,
-            quantity=Decimal("1.50"),
-            price=Decimal("3200"),
-            reduce_only=True,
-            time_in_force=OrderTif.IOC,
-            trigger=OrderTrigger(trigger_type=TriggerType.STOP, trigger_price=Decimal("3150")),
-        ),
+    assert payload["data"]["order_id"] == 5002
+    assert write_clients[0].calls == [
+        (
+            "submit_limit_order",
+            LimitOrder(
+                coin="ETH",
+                side=OrderSide.SELL,
+                quantity=Decimal("1.50"),
+                price=Decimal("3200"),
+                reduce_only=True,
+                time_in_force=OrderTif.IOC,
+                trigger=OrderTrigger(trigger_type=TriggerType.STOP, trigger_price=Decimal("3150")),
+            ),
+        )
+    ]
+
+
+@pytest.mark.parametrize("limit", [True, False], ids=["limit", "market"])
+def test_order_live_submits_one_bracket(write_clients: list[FakeWriteClient], limit: bool) -> None:
+    args = [
+        "order",
+        "sell",
+        "ETH",
+        "1.50",
+        "--address",
+        TEST_ADDRESS,
+        "--tp",
+        "2800",
+        "--sl",
+        "3400",
+        "--json",
+    ]
+    if limit:
+        args.extend(["--price", "3200", "--tif", "ALO"])
+    result = runner.invoke(app_module.app, args)
+
+    assert result.exit_code == 0
+    assert len(result.stdout.splitlines()) == 1
+    data = json.loads(result.stdout)["data"]
+    assert set(data) == {"primary", "trigger_results"}
+    assert data["primary"]["order_id"] == 5002
+    labels = ["Take Profit Order", "Stop Loss Order"]
+    assert data["trigger_results"] == [
+        {
+            "label": label,
+            "result": {
+                "success": True,
+                "order_id": None,
+                "status": "open",
+                "message": f"{label} is waiting for primary order fill",
+                "error": None,
+            },
+        }
+        for label in labels
+    ]
+    ((method, (primary, children)),) = write_clients[0].calls
+    assert method == "submit_bracket_order"
+    if limit:
+        assert isinstance(primary, LimitOrder)
+        assert primary.price == Decimal("3200") and primary.time_in_force == OrderTif.ALO
+    else:
+        assert isinstance(primary, MarketOrder)
+    assert primary.side == OrderSide.SELL
+    assert [label for label, _ in children] == labels
+    assert [child.trigger for _, child in children] == [
+        OrderTrigger(trigger_type=TriggerType.TAKE, trigger_price=Decimal("2800")),
+        OrderTrigger(trigger_type=TriggerType.STOP, trigger_price=Decimal("3400")),
+    ]
+    assert all(
+        child.reduce_only and child.side == OrderSide.BUY and child.quantity == Decimal("1.5")
+        for _, child in children
     )
-    assert write_clients[0].calls[1][0] == "submit_market_order"
-    assert write_clients[0].calls[1][1].side == OrderSide.BUY
+
+
+@pytest.mark.parametrize(
+    ("side", "flags", "message"),
+    [
+        ("buy", "--tp 120 --reduce-only", "--tp and --sl cannot be combined with --reduce-only"),
+        ("buy", "--sl 80 --reduce-only", "--tp and --sl cannot be combined with --reduce-only"),
+        (
+            "buy",
+            "--tp 120 --trigger-type take --trigger-price 110",
+            "--tp and --sl cannot be combined with --trigger-type/--trigger-price",
+        ),
+        (
+            "buy",
+            "--sl 80 --trigger-type stop --trigger-price 90",
+            "--tp and --sl cannot be combined with --trigger-type/--trigger-price",
+        ),
+        ("buy", "--price 100 --tp 100", "--tp must be greater than --price for buy orders"),
+        ("buy", "--price 100 --sl 101", "--sl must be less than --price for buy orders"),
+        ("sell", "--price 100 --tp 101", "--tp must be less than --price for sell orders"),
+        ("sell", "--price 100 --sl 100", "--sl must be greater than --price for sell orders"),
+        ("buy", "--tp 100 --sl 100", "--tp must be greater than --sl for buy orders"),
+        ("sell", "--tp 101 --sl 100", "--tp must be less than --sl for sell orders"),
+    ],
+)
+def test_order_rejects_invalid_bracket_before_submission(
+    write_clients: list[FakeWriteClient], side: str, flags: str, message: str
+) -> None:
+    result = runner.invoke(app_module.app, ["order", side, "ETH", "1", *flags.split(), "--json"])
+    assert result.exit_code == 2
+    assert json.loads(result.stdout)["error"] == {"type": "CliValidationError", "message": message}
+    assert write_clients == []
 
 
 @pytest.mark.parametrize(

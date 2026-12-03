@@ -10,6 +10,7 @@ from hyperliquid.utils.signing import OrderType as ExchangeOrderType
 from hyperliquid.utils.signing import Tif
 
 from models.order import (
+    BracketOrderResult,
     OrderInfo,
     OrderResult,
     OrderSide,
@@ -17,6 +18,7 @@ from models.order import (
     OrderTif,
     OrderTrigger,
     OrderType,
+    TriggerOrderResultItem,
     TriggerType,
 )
 
@@ -167,49 +169,85 @@ def parse_order_info(
     )
 
 
-def parse_order_submission_result(result: Mapping[str, Any], order_label: str) -> OrderResult:
-    """Parse Hyperliquid order submission response into OrderResult."""
-    if result.get("status") == "ok":
-        statuses = result.get("response", {}).get("data", {}).get("statuses", [])
-
-        for status in statuses:
-            if "resting" in status:
-                oid = status["resting"]["oid"]
-                return OrderResult(
-                    success=True,
-                    order_id=oid,
-                    status=OrderStatus.OPEN,
-                    message=f"{order_label} is resting on the book",
-                )
-            if "error" in status:
-                error = status["error"]
-                return OrderResult(
-                    success=False,
-                    order_id=None,
-                    status=OrderStatus.REJECTED,
-                    message=f"{order_label} failed",
-                    error=error,
-                )
-            if "filled" in status:
-                fill = status["filled"]
-                return OrderResult(
-                    success=True,
-                    order_id=fill["oid"],
-                    status=OrderStatus.FILLED,
-                    message=f"{order_label} filled {fill['totalSz']} at {fill['avgPx']}",
-                )
-
+def parse_single_order_status(status: Any, order_label: str) -> OrderResult:
+    """Parse the exchange status for one order in a submission."""
+    if status in ("waitingForFill", "waitingForTrigger"):
+        waiting_for = "primary order fill" if status == "waitingForFill" else "trigger"
         return OrderResult(
-            success=False,
-            order_id=None,
-            status=OrderStatus.REJECTED,
-            message=f"{order_label} submission failed - no status returned",
-            error="Unknown response structure",
+            success=True,
+            status=OrderStatus.OPEN,
+            message=f"{order_label} is waiting for {waiting_for}",
         )
+    if isinstance(status, Mapping):
+        if "resting" in status:
+            return OrderResult(
+                success=True,
+                order_id=status["resting"]["oid"],
+                status=OrderStatus.OPEN,
+                message=f"{order_label} is resting on the book",
+            )
+        if "error" in status:
+            return OrderResult(
+                success=False,
+                status=OrderStatus.REJECTED,
+                message=f"{order_label} failed",
+                error=status["error"],
+            )
+        if "filled" in status:
+            fill = status["filled"]
+            return OrderResult(
+                success=True,
+                order_id=fill["oid"],
+                status=OrderStatus.FILLED,
+                message=f"{order_label} filled {fill['totalSz']} at {fill['avgPx']}",
+            )
 
     return OrderResult(
         success=False,
         status=OrderStatus.REJECTED,
-        message=f"{order_label} submission failed",
-        error=result.get("response", "Unknown error"),
+        message=f"{order_label} submission failed - no status returned",
+        error="Unknown response structure",
     )
+
+
+def _parse_primary_submission(
+    result: Mapping[str, Any], order_label: str
+) -> tuple[OrderResult, list[Any]]:
+    if result.get("status") != "ok":
+        rejected = OrderResult(
+            success=False,
+            status=OrderStatus.REJECTED,
+            message=f"{order_label} submission failed",
+            error=str(result.get("response", "Unknown error")),
+        )
+        return rejected, []
+    statuses = result.get("response", {}).get("data", {}).get("statuses") or []
+    return parse_single_order_status(statuses[0] if statuses else None, order_label), statuses
+
+
+def parse_order_submission_result(result: Mapping[str, Any], order_label: str) -> OrderResult:
+    """Parse the response to a single-order submission."""
+    primary, _ = _parse_primary_submission(result, order_label)
+    return primary
+
+
+def parse_bracket_order_results(
+    result: Mapping[str, Any], primary_label: str, child_labels: list[str]
+) -> BracketOrderResult:
+    """Match each exchange status to its leg in submission order."""
+    primary, statuses = _parse_primary_submission(result, primary_label)
+    children = []
+    if primary.success or len(statuses) > 1:
+        for idx, label in enumerate(child_labels, start=1):
+            child = (
+                parse_single_order_status(statuses[idx], label)
+                if idx < len(statuses)
+                else OrderResult(
+                    success=False,
+                    status=OrderStatus.REJECTED,
+                    message=f"{label} submission failed - no status returned",
+                    error="Missing status in bulk order response",
+                )
+            )
+            children.append(TriggerOrderResultItem(label=label, result=child))
+    return BracketOrderResult(primary=primary, trigger_results=children)
