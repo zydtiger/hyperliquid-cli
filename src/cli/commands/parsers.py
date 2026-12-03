@@ -191,6 +191,44 @@ def validate_quantity_precision(quantity: Decimal, size_decimals: int, coin: str
         )
 
 
+def validate_tp_sl_orders(
+    side: OrderSide,
+    price: Decimal | None,
+    take_profit: Decimal | None,
+    stop_loss: Decimal | None,
+    *,
+    reduce_only: bool = False,
+    has_primary_trigger: bool = False,
+) -> None:
+    """Check that attached exits are compatible with the entry and its direction."""
+    if take_profit is None and stop_loss is None:
+        return
+    if reduce_only:
+        raise ValueError("--tp and --sl cannot be combined with --reduce-only")
+    if has_primary_trigger:
+        raise ValueError("--tp and --sl cannot be combined with --trigger-type/--trigger-price")
+
+    if price is None:
+        if take_profit is not None and stop_loss is not None:
+            if side == OrderSide.BUY and take_profit <= stop_loss:
+                raise ValueError("--tp must be greater than --sl for buy orders")
+            if side == OrderSide.SELL and take_profit >= stop_loss:
+                raise ValueError("--tp must be less than --sl for sell orders")
+        return
+
+    if side == OrderSide.BUY:
+        if take_profit is not None and take_profit <= price:
+            raise ValueError("--tp must be greater than --price for buy orders")
+        if stop_loss is not None and stop_loss >= price:
+            raise ValueError("--sl must be less than --price for buy orders")
+        return
+
+    if take_profit is not None and take_profit >= price:
+        raise ValueError("--tp must be less than --price for sell orders")
+    if stop_loss is not None and stop_loss <= price:
+        raise ValueError("--sl must be greater than --price for sell orders")
+
+
 def build_tp_sl_orders(
     primary_order: MarketOrder | LimitOrder,
     take_profit: Decimal | None,

@@ -98,6 +98,16 @@ class OrderResult(BaseModel):
     error: str | None = Field(default=None, description="Error message if submission failed")
 
 
+class TriggerOrderResultItem(BaseModel):
+    label: str
+    result: OrderResult
+
+
+class BracketOrderResult(BaseModel):
+    primary: OrderResult
+    trigger_results: list[TriggerOrderResultItem]
+
+
 class OrderInfo(BaseModel):
     """Detailed information about an order."""
 

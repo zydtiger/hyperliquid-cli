@@ -25,7 +25,14 @@ from models.api import (
 from models.config import Config
 from models.leverage import LeverageResult
 from models.margin import IsolatedMarginUpdateResult
-from models.order import LimitOrder, MarketOrder, OrderHistoryEntry, OrderInfo, OrderResult
+from models.order import (
+    BracketOrderResult,
+    LimitOrder,
+    MarketOrder,
+    OrderHistoryEntry,
+    OrderInfo,
+    OrderResult,
+)
 from models.portfolio import PortfolioSnapshot
 
 from . import (
@@ -192,6 +199,12 @@ class HyperliquidClient:
     def submit_limit_order(self, order: LimitOrder) -> OrderResult:
         """Submit a limit order to the exchange."""
         return order_submit_ops.submit_limit_order(self, order)
+
+    def submit_bracket_order(
+        self, primary_order: MarketOrder | LimitOrder, trigger_orders: list[tuple[str, MarketOrder]]
+    ) -> BracketOrderResult:
+        """Submit an entry order and its attached TP/SL orders together."""
+        return order_submit_ops.submit_bracket_order(self, primary_order, trigger_orders)
 
     def cancel_order(self, order_id: int | str) -> OrderResult:
         """Cancel a specific order or all open orders."""

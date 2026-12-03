@@ -8,7 +8,9 @@ limit order submission, and other order creation operations.
 from collections.abc import Callable
 from decimal import Decimal
 from typing import Any
-from unittest.mock import patch
+from unittest.mock import Mock, call, patch
+
+import pytest
 
 from exchange.hyperliquid_client import HyperliquidClient
 from models.config import Config
@@ -315,7 +317,7 @@ class TestHyperliquidClientSubmitMarketOrder:
             "ETH",
             False,
             0.01,
-            None,
+            1000.0,
         )
         client.connection.exchange.order.assert_called_once_with(
             name="ETH",
@@ -409,6 +411,216 @@ class TestHyperliquidClientSubmitMarketOrder:
             message="Market order submission failed - no status returned",
             error="Unknown response structure",
         )
+
+
+@pytest.mark.parametrize("side", [OrderSide.BUY, OrderSide.SELL])
+def test_spot_trigger_slippage_uses_normalized_coin_and_trigger_price(
+    client: HyperliquidClient,
+    mock_connection: Mock,
+    mock_retry_operation: Callable,
+    side: OrderSide,
+) -> None:
+    mock_connection.retry_operation.side_effect = mock_retry_operation
+    mock_connection.info.spot_meta.return_value = {
+        "tokens": [{"name": "UBTC"}, {"name": "USDC"}],
+        "universe": [{"name": "@441", "tokens": [0, 1]}],
+    }
+    exchange = mock_connection.exchange
+    exchange._slippage_price.return_value = 202 if side == OrderSide.BUY else 198
+    exchange.order.return_value = {
+        "status": "ok",
+        "response": {"data": {"statuses": ["waitingForTrigger"]}},
+    }
+    result = client.submit_market_order(
+        MarketOrder(
+            coin="UBTC/USDC",
+            side=side,
+            quantity=Decimal("0.01"),
+            trigger=OrderTrigger(trigger_type=TriggerType.STOP, trigger_price=Decimal("200")),
+        )
+    )
+    assert result.success
+    exchange._slippage_price.assert_called_once_with("@441", side == OrderSide.BUY, 0.01, 200.0)
+    assert exchange.order.call_args.kwargs["name"] == "@441"
+    assert exchange.order.call_args.kwargs["limit_px"] == exchange._slippage_price.return_value
+
+
+@pytest.fixture
+def bracket_children() -> list[tuple[str, MarketOrder]]:
+    return [
+        (
+            label,
+            MarketOrder(
+                coin="ETH",
+                side=OrderSide.SELL,
+                quantity=Decimal("0.1"),
+                reduce_only=True,
+                trigger=OrderTrigger(trigger_type=kind, trigger_price=Decimal(price)),
+            ),
+        )
+        for label, kind, price in [
+            ("TP", TriggerType.TAKE, "3100"),
+            ("SL", TriggerType.STOP, "2900"),
+        ]
+    ]
+
+
+@pytest.mark.parametrize("market", [False, True], ids=["limit", "market"])
+def test_submit_bracket_order(
+    client: HyperliquidClient,
+    mock_connection: Mock,
+    mock_retry_operation: Callable,
+    sample_limit_buy_order: LimitOrder,
+    sample_market_buy_order: MarketOrder,
+    bracket_children: list[tuple[str, MarketOrder]],
+    market: bool,
+) -> None:
+    mock_connection.retry_operation.side_effect = mock_retry_operation
+    exchange = mock_connection.exchange
+    if market:
+        statuses = [
+            {"filled": {"oid": 1, "totalSz": "0.1", "avgPx": "3000"}},
+            {"resting": {"oid": 2}},
+            "waitingForTrigger",
+        ]
+        exchange._slippage_price.side_effect = [3030, 3069, 2871]
+    else:
+        statuses = [{"resting": {"oid": 1}}, "waitingForFill", "waitingForFill"]
+        exchange._slippage_price.side_effect = [3069, 2871]
+    exchange.bulk_orders.return_value = {
+        "status": "ok",
+        "response": {"data": {"statuses": statuses}},
+    }
+
+    result = client.submit_bracket_order(
+        sample_market_buy_order if market else sample_limit_buy_order, bracket_children
+    )
+    expected_slippage_calls = [call("ETH", False, 0.01, 3100.0), call("ETH", False, 0.01, 2900.0)]
+    if market:
+        expected_slippage_calls.insert(0, call("ETH", True, 0.01, None))
+    assert exchange._slippage_price.call_args_list == expected_slippage_calls
+    exchange.bulk_orders.assert_called_once_with(
+        [
+            {
+                "coin": "ETH",
+                "is_buy": True,
+                "sz": 0.1,
+                "limit_px": 3030 if market else 3000,
+                "order_type": {"limit": {"tif": "Ioc" if market else "Gtc"}},
+                "reduce_only": False,
+            },
+            {
+                "coin": "ETH",
+                "is_buy": False,
+                "sz": 0.1,
+                "limit_px": 3069,
+                "order_type": {"trigger": {"triggerPx": 3100.0, "isMarket": True, "tpsl": "tp"}},
+                "reduce_only": True,
+            },
+            {
+                "coin": "ETH",
+                "is_buy": False,
+                "sz": 0.1,
+                "limit_px": 2871,
+                "order_type": {"trigger": {"triggerPx": 2900.0, "isMarket": True, "tpsl": "sl"}},
+                "reduce_only": True,
+            },
+        ],
+        grouping="normalTpsl",
+    )
+    exchange.order.assert_not_called()
+    exchange.market_open.assert_not_called()
+    assert result.primary.success and result.primary.order_id == 1
+    assert result.primary.status == (OrderStatus.FILLED if market else OrderStatus.OPEN)
+    assert [item.label for item in result.trigger_results] == ["TP", "SL"]
+    assert all(
+        item.result.success and item.result.status == OrderStatus.OPEN
+        for item in result.trigger_results
+    )
+    assert [item.result.order_id for item in result.trigger_results] == (
+        [2, None] if market else [None, None]
+    )
+    if market:
+        assert result.trigger_results[1].result.message == "SL is waiting for trigger"
+    else:
+        assert all(
+            item.result.message == f"{item.label} is waiting for primary order fill"
+            for item in result.trigger_results
+        )
+
+
+@pytest.mark.parametrize(
+    ("response", "message", "error"),
+    [
+        (
+            {"status": "err", "response": "invalid group"},
+            "Limit order submission failed",
+            "invalid group",
+        ),
+        (
+            {"status": "ok", "response": {"data": {"statuses": []}}},
+            "Limit order submission failed - no status returned",
+            "Unknown response structure",
+        ),
+        (
+            {"status": "ok", "response": {"data": {"statuses": None}}},
+            "Limit order submission failed - no status returned",
+            "Unknown response structure",
+        ),
+        (
+            {"status": "ok", "response": {"data": {"statuses": [{"error": "margin"}]}}},
+            "Limit order failed",
+            "margin",
+        ),
+        (TimeoutError("timeout"), "Limit order submission failed", "timeout"),
+    ],
+)
+def test_rejected_bracket_returns_only_primary(
+    client: HyperliquidClient,
+    mock_connection: Mock,
+    mock_retry_operation: Callable,
+    sample_limit_buy_order: LimitOrder,
+    bracket_children: list[tuple[str, MarketOrder]],
+    response: dict[str, Any] | Exception,
+    message: str,
+    error: str,
+) -> None:
+    mock_connection.retry_operation.side_effect = mock_retry_operation
+    exchange = mock_connection.exchange
+    exchange._slippage_price.return_value = 3100
+    if isinstance(response, Exception):
+        exchange.bulk_orders.side_effect = response
+    else:
+        exchange.bulk_orders.return_value = response
+    result = client.submit_bracket_order(sample_limit_buy_order, bracket_children)
+    exchange.bulk_orders.assert_called_once()
+    assert result.primary == OrderResult(
+        success=False, status=OrderStatus.REJECTED, message=message, error=error
+    )
+    assert result.trigger_results == []
+
+
+def test_bracket_preserves_unknown_and_missing_child_statuses(
+    client: HyperliquidClient,
+    mock_connection: Mock,
+    mock_retry_operation: Callable,
+    sample_limit_buy_order: LimitOrder,
+    bracket_children: list[tuple[str, MarketOrder]],
+) -> None:
+    mock_connection.retry_operation.side_effect = mock_retry_operation
+    mock_connection.exchange._slippage_price.return_value = 3100
+    mock_connection.exchange.bulk_orders.return_value = {
+        "status": "ok",
+        "response": {"data": {"statuses": [{"resting": {"oid": 7}}, "unexpected"]}},
+    }
+    result = client.submit_bracket_order(sample_limit_buy_order, bracket_children)
+    assert result.primary.order_id == 7
+    assert [
+        (item.label, item.result.status, item.result.error) for item in result.trigger_results
+    ] == [
+        ("TP", OrderStatus.REJECTED, "Unknown response structure"),
+        ("SL", OrderStatus.REJECTED, "Missing status in bulk order response"),
+    ]
 
 
 class TestHyperliquidClientSubmitLimitOrder:

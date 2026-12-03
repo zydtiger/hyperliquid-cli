@@ -8,7 +8,7 @@ from decimal import Decimal, InvalidOperation
 from exchange import HyperliquidClient
 from models.order import LimitOrder, MarketOrder, OrderInfo, OrderResult, OrderSide, OrderTif
 
-from ..commands.parsers import build_tp_sl_orders
+from ..commands.parsers import build_tp_sl_orders, validate_tp_sl_orders
 
 QUICK_ORDER_ARGS = 3
 TAKE_PROFIT_FLAG = "--tp"
@@ -116,6 +116,12 @@ class ReplOrderCreateMixin:
         quantity_spec = parts[2]
         primary_order = self._build_quick_order(side, coin, quantity_spec)
         take_profit, stop_loss = self._parse_quick_order_flags(parts[QUICK_ORDER_ARGS:])
+        validate_tp_sl_orders(
+            side,
+            primary_order.price if isinstance(primary_order, LimitOrder) else None,
+            take_profit,
+            stop_loss,
+        )
         return primary_order, build_tp_sl_orders(primary_order, take_profit, stop_loss)
 
     def _submit_single_order(
@@ -146,35 +152,30 @@ class ReplOrderCreateMixin:
         """Submit a quick order and any requested TP/SL trigger orders."""
         print("⏳ Submitting order...")
         try:
-            primary_result = self._submit_single_order(client, primary_order)
-            if not primary_result.success:
-                self._print_order_output(primary_result)
+            bracket_result = client.submit_bracket_order(primary_order, trigger_orders)
+            if not bracket_result.primary.success:
+                self._print_order_output(bracket_result.primary)
                 return
 
-            successful_orders: list[tuple[str, int]] = []
-            failed_results: list[tuple[str, OrderResult]] = []
-
-            if primary_result.order_id is not None:
-                successful_orders.append(("Primary Order", primary_result.order_id))
-            else:
-                failed_results.append(("Primary Order", primary_result))
-
-            for label, trigger_order in trigger_orders:
-                trigger_result = self._submit_single_order(client, trigger_order)
-                if trigger_result.success and trigger_result.order_id is not None:
-                    successful_orders.append((label, trigger_result.order_id))
-                else:
-                    failed_results.append((label, trigger_result))
-
+            legs = [("Primary Order", bracket_result.primary)]
+            legs.extend((item.label, item.result) for item in bracket_result.trigger_results)
             order_statuses: list[OrderInfo] = []
-            for label, order_id in successful_orders:
-                try:
-                    order_statuses.append(client.get_order_status(order_id))
-                except Exception as status_err:
-                    print(
-                        "❌ Failed to fetch "
-                        f"{label.lower()} status for order {order_id}: {status_err}"
-                    )
+            deferred_results: list[tuple[str, OrderResult]] = []
+            failed_results: list[tuple[str, OrderResult]] = []
+            for label, result in legs:
+                if not result.success:
+                    failed_results.append((label, result))
+                elif result.order_id is None:
+                    deferred_results.append((label, result))
+                else:
+                    try:
+                        order_statuses.append(client.get_order_status(result.order_id))
+                    except Exception as status_err:
+                        print(
+                            f"❌ Failed to fetch {label.lower()} status "
+                            f"for order {result.order_id}: {status_err}"
+                        )
+                        deferred_results.append((label, result))
 
             if order_statuses:
                 self._print_order_output(
@@ -182,7 +183,7 @@ class ReplOrderCreateMixin:
                     title=f"Submitted Orders ({len(order_statuses)})",
                 )
 
-            for label, result in failed_results:
+            for label, result in [*deferred_results, *failed_results]:
                 print()
                 print(f"{label}:")
                 self._print_order_output(result)

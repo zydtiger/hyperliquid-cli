@@ -9,6 +9,7 @@ from cli.interactive.prompts import Prompts
 from cli.interactive_cli import InteractiveCLI
 from exchange import HyperliquidClient
 from models import (
+    BracketOrderResult,
     Config,
     HyperliquidConfig,
     LimitOrder,
@@ -21,6 +22,7 @@ from models import (
     OrderTif,
     OrderTrigger,
     OrderType,
+    TriggerOrderResultItem,
     TriggerType,
 )
 
@@ -63,6 +65,17 @@ def make_order_result(
         status=status,
         message=message,
         error=error,
+    )
+
+
+def make_bracket_result(
+    primary: OrderResult, *children: tuple[str, OrderResult]
+) -> BracketOrderResult:
+    return BracketOrderResult(
+        primary=primary,
+        trigger_results=[
+            TriggerOrderResultItem(label=label, result=result) for label, result in children
+        ],
     )
 
 
@@ -387,6 +400,10 @@ def test_parse_quick_order_accepts_flags_in_any_order() -> None:
 @pytest.mark.parametrize(
     ("args", "error_message"),
     [
+        ("buy btc 2@100 --tp 99", "--tp must be greater than --price for buy orders"),
+        ("sell btc 2@100 --sl 100", "--sl must be greater than --price for sell orders"),
+        ("buy btc 2 --tp 99 --sl 101", "--tp must be greater than --sl for buy orders"),
+        ("sell btc 2 --sl 99 --tp 101", "--tp must be less than --sl for sell orders"),
         ("buy btc 2 --tp 0", "Take-profit price must be greater than 0"),
         ("buy btc 2 --sl abc", "Stop-loss price must be a valid decimal value"),
         ("buy btc 2 --tp 1 --tp 2", "Duplicate quick-order flag: --tp"),
@@ -528,11 +545,14 @@ def test_do_order_submits_quick_limit_order_with_tp_and_sl_and_displays_statuses
     config = make_config()
     cli = InteractiveCLI(config)
     api = Mock()
-    api.submit_limit_order.return_value = make_order_result(101, message="primary accepted")
-    api.submit_market_order.side_effect = [
-        make_order_result(102, message="tp accepted"),
-        make_order_result(103, message="sl accepted"),
-    ]
+    api.submit_bracket_order.return_value = make_bracket_result(
+        make_order_result(101),
+        (
+            "Take Profit Order",
+            make_order_result(None, message="Take Profit Order is waiting for primary order fill"),
+        ),
+        ("Stop Loss Order", make_order_result(103)),
+    )
     api.get_order_status.side_effect = [
         make_order_info(
             101,
@@ -544,20 +564,6 @@ def test_do_order_submits_quick_limit_order_with_tp_and_sl_and_displays_statuses
             status=OrderStatus.OPEN,
             reduce_only=False,
             time_in_force=OrderTif.GTC,
-        ),
-        make_order_info(
-            102,
-            coin="BTC",
-            side=OrderSide.SELL,
-            order_type=OrderType.MARKET,
-            quantity=Decimal("2"),
-            price=None,
-            status=OrderStatus.OPEN,
-            reduce_only=True,
-            trigger=OrderTrigger(
-                trigger_type=TriggerType.TAKE,
-                trigger_price=Decimal("80000"),
-            ),
         ),
         make_order_info(
             103,
@@ -582,47 +588,18 @@ def test_do_order_submits_quick_limit_order_with_tp_and_sl_and_displays_statuses
     with patch("cli.interactive_cli.HyperliquidClient", return_value=backend_api):
         cli.do_order("buy btc 2@75000 --tp 80000 --sl 60000")
 
-    api.submit_limit_order.assert_called_once_with(
-        LimitOrder(
-            coin="BTC",
-            side=OrderSide.BUY,
-            quantity=Decimal("2"),
-            price=Decimal("75000"),
-            reduce_only=False,
-            time_in_force=OrderTif.GTC,
-        )
+    api.submit_bracket_order.assert_called_once_with(
+        *cli._parse_quick_order("buy btc 2@75000 --tp 80000 --sl 60000")
     )
-    assert api.submit_market_order.call_args_list == [
-        call(
-            MarketOrder(
-                coin="BTC",
-                side=OrderSide.SELL,
-                quantity=Decimal("2"),
-                reduce_only=True,
-                trigger=OrderTrigger(
-                    trigger_type=TriggerType.TAKE,
-                    trigger_price=Decimal("80000"),
-                ),
-            )
-        ),
-        call(
-            MarketOrder(
-                coin="BTC",
-                side=OrderSide.SELL,
-                quantity=Decimal("2"),
-                reduce_only=True,
-                trigger=OrderTrigger(
-                    trigger_type=TriggerType.STOP,
-                    trigger_price=Decimal("60000"),
-                ),
-            )
-        ),
-    ]
-    assert api.get_order_status.call_args_list == [call(101), call(102), call(103)]
+    api.submit_limit_order.assert_not_called()
+    api.submit_market_order.assert_not_called()
+    assert api.get_order_status.call_args_list == [call(101), call(103)]
 
     output = capsys.readouterr().out
-    assert "Submitted Orders (3)" in output
-    assert "TAKE" in output
+    assert "Submitted Orders (2)" in output
+    assert "Take Profit Order:" in output
+    assert "Take Profit Order is waiting for primary order fill" in output
+    assert "❌" not in output
     assert "STOP" in output
 
 
@@ -632,11 +609,11 @@ def test_do_order_submits_quick_sell_order_tp_sl_children_as_buy_reduce_only(
     config = make_config()
     cli = InteractiveCLI(config)
     api = Mock()
-    api.submit_market_order.side_effect = [
-        make_order_result(201, message="primary accepted"),
-        make_order_result(202, message="tp accepted"),
-        make_order_result(203, message="sl accepted"),
-    ]
+    api.submit_bracket_order.return_value = make_bracket_result(
+        make_order_result(201),
+        ("Take Profit Order", make_order_result(202)),
+        ("Stop Loss Order", make_order_result(203)),
+    )
     api.get_order_status.side_effect = [
         make_order_info(
             201,
@@ -685,55 +662,44 @@ def test_do_order_submits_quick_sell_order_tp_sl_children_as_buy_reduce_only(
     with patch("cli.interactive_cli.HyperliquidClient", return_value=backend_api):
         cli.do_order("sell eth 1 --tp 2500 --sl 3200")
 
-    assert api.submit_market_order.call_args_list == [
-        call(
-            MarketOrder(
-                coin="ETH",
-                side=OrderSide.SELL,
-                quantity=Decimal("1"),
-                reduce_only=False,
-            )
+    api.submit_bracket_order.assert_called_once()
+    primary, children = api.submit_bracket_order.call_args.args
+    assert primary == MarketOrder(coin="ETH", side=OrderSide.SELL, quantity=Decimal("1"))
+    assert [(label, child.trigger) for label, child in children] == [
+        (
+            "Take Profit Order",
+            OrderTrigger(trigger_type=TriggerType.TAKE, trigger_price=Decimal("2500")),
         ),
-        call(
-            MarketOrder(
-                coin="ETH",
-                side=OrderSide.BUY,
-                quantity=Decimal("1"),
-                reduce_only=True,
-                trigger=OrderTrigger(
-                    trigger_type=TriggerType.TAKE,
-                    trigger_price=Decimal("2500"),
-                ),
-            )
-        ),
-        call(
-            MarketOrder(
-                coin="ETH",
-                side=OrderSide.BUY,
-                quantity=Decimal("1"),
-                reduce_only=True,
-                trigger=OrderTrigger(
-                    trigger_type=TriggerType.STOP,
-                    trigger_price=Decimal("3200"),
-                ),
-            )
+        (
+            "Stop Loss Order",
+            OrderTrigger(trigger_type=TriggerType.STOP, trigger_price=Decimal("3200")),
         ),
     ]
+    assert all(
+        child.side == OrderSide.BUY
+        and child.reduce_only
+        and child.quantity == primary.quantity
+        and child.coin == primary.coin
+        for _, child in children
+    )
+    api.submit_market_order.assert_not_called()
     assert "Submitted Orders (3)" in capsys.readouterr().out
 
 
-def test_do_order_does_not_submit_child_triggers_when_primary_quick_order_fails(
+def test_do_order_reports_rejected_bracket_primary(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     config = make_config()
     cli = InteractiveCLI(config)
     api = Mock()
-    api.submit_limit_order.return_value = make_order_result(
-        None,
-        success=False,
-        status=OrderStatus.REJECTED,
-        message="Limit order failed",
-        error="insufficient margin",
+    api.submit_bracket_order.return_value = make_bracket_result(
+        make_order_result(
+            None,
+            success=False,
+            status=OrderStatus.REJECTED,
+            message="Limit order failed",
+            error="insufficient margin",
+        )
     )
 
     backend_api = Mock()
@@ -743,7 +709,8 @@ def test_do_order_does_not_submit_child_triggers_when_primary_quick_order_fails(
     with patch("cli.interactive_cli.HyperliquidClient", return_value=backend_api):
         cli.do_order("buy btc 2@75000 --tp 80000 --sl 60000")
 
-    api.submit_limit_order.assert_called_once()
+    api.submit_bracket_order.assert_called_once()
+    api.submit_limit_order.assert_not_called()
     api.submit_market_order.assert_not_called()
     api.get_order_status.assert_not_called()
     output = capsys.readouterr().out
@@ -757,17 +724,20 @@ def test_do_order_reports_partial_trigger_failures_and_continues(
     config = make_config()
     cli = InteractiveCLI(config)
     api = Mock()
-    api.submit_market_order.side_effect = [
-        make_order_result(301, message="primary accepted"),
-        make_order_result(
-            None,
-            success=False,
-            status=OrderStatus.REJECTED,
-            message="Market order failed",
-            error="trigger rejected",
+    api.submit_bracket_order.return_value = make_bracket_result(
+        make_order_result(301),
+        (
+            "Take Profit Order",
+            make_order_result(
+                None,
+                success=False,
+                status=OrderStatus.REJECTED,
+                message="Market order failed",
+                error="trigger rejected",
+            ),
         ),
-        make_order_result(303, message="sl accepted"),
-    ]
+        ("Stop Loss Order", make_order_result(303)),
+    )
     api.get_order_status.side_effect = [
         make_order_info(
             301,
@@ -802,7 +772,8 @@ def test_do_order_reports_partial_trigger_failures_and_continues(
     with patch("cli.interactive_cli.HyperliquidClient", return_value=backend_api):
         cli.do_order("buy eth 1 --tp 3000 --sl 2000")
 
-    assert api.submit_market_order.call_count == 3
+    api.submit_bracket_order.assert_called_once()
+    api.submit_market_order.assert_not_called()
     assert api.get_order_status.call_args_list == [call(301), call(303)]
     output = capsys.readouterr().out
     assert "Submitted Orders (2)" in output

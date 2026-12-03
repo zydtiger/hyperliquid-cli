@@ -88,6 +88,8 @@ hyperliquid-cli change-leverage <COIN> <LEVERAGE> [--cross|--isolated] [--dry-ru
 hyperliquid-cli update-margin <COIN> --amount <SIGNED_USD> [--dry-run] [--json]
 ```
 
+Attach `--tp` or `--sl` to an entry order to submit its exits in the same bracket. These flags are incompatible with `--reduce-only` and `--trigger-type`/`--trigger-price`.
+
 ### JSON Contract & Exit Codes
 
 In `--json` mode, every command prints one compact JSON line (`sort_keys=True`) to stdout:
