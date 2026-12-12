@@ -14,7 +14,7 @@ from .helpers import (
     build_order_history_entries,
     build_order_history_from_fills,
 )
-from .order_parsing import parse_order_info, parse_order_status
+from .order_parsing import parse_open_orders, parse_order_info, parse_order_status
 
 if TYPE_CHECKING:
     from .hyperliquid_client import HyperliquidClient
@@ -38,11 +38,28 @@ def get_order_status(client: HyperliquidClient, order_id: int) -> OrderInfo:
                 status=status,
                 resolve_coin=client._resolve_coin_symbol,
                 order_id=order_id,
+                exchange_status=order_wrapper.get("status"),
+                status_timestamp=order_wrapper.get("statusTimestamp"),
             )
         except Exception as e:
             raise ExchangeError(f"Failed to get order status: {e}") from e
 
-    return client.connection.retry_operation(_get_order_status)
+    order = client.connection.retry_operation(_get_order_status)
+    needs_child_ids = any(child.order_id is None for child in order.children)
+    possible_child = order.trigger is not None and order.reduce_only and not order.is_position_tpsl
+    if order.status == OrderStatus.OPEN and (needs_child_ids or possible_child):
+        # The order may have closed since orderStatus. Keep its snapshot in that case.
+        try:
+            active = client.get_open_orders()
+        except ExchangeError:
+            return order
+        for row in active:
+            if row.order_id == order_id:
+                order.parent_order_id = row.parent_order_id
+                if row.children:
+                    order.children = row.children
+                break
+    return order
 
 
 def get_open_orders(client: HyperliquidClient) -> list[OrderInfo]:
@@ -52,14 +69,7 @@ def get_open_orders(client: HyperliquidClient) -> list[OrderInfo]:
     def _get_open_orders() -> list[OrderInfo]:
         try:
             orders_data = client.connection.info.frontend_open_orders(address)
-            return [
-                parse_order_info(
-                    order_data,
-                    status=OrderStatus.OPEN,
-                    resolve_coin=client._resolve_coin_symbol,
-                )
-                for order_data in orders_data
-            ]
+            return parse_open_orders(orders_data, client._resolve_coin_symbol)
         except Exception as e:
             raise ExchangeError(f"Failed to get open orders: {e}") from e
 

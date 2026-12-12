@@ -10,12 +10,12 @@ from decimal import Decimal
 from typing import TYPE_CHECKING, Any, TypeVar
 
 from models.api import ExchangeError, PositionInfo, StakingDelegation
-from models.order import OrderInfo, OrderStatus
+from models.order import OrderInfo
 from models.portfolio import TodayTradeSummary
 
 from .account_ops import build_active_delegations, extract_mark_prices, parse_positions
 from .helpers import decimal_value
-from .order_parsing import parse_order_info
+from .order_parsing import parse_open_orders
 from .portfolio_pricing import (
     USDC_PRICE,
     ZERO,
@@ -207,10 +207,7 @@ def fetch_open_orders(
     )
     if error is not None:
         return [], error
-    return [
-        parse_order_info(order_data, status=OrderStatus.OPEN, resolve_coin=resolve_coin)
-        for order_data in (orders_raw or [])
-    ], None
+    return parse_open_orders(orders_raw or [], resolve_coin), None
 
 
 def fetch_today_fills(

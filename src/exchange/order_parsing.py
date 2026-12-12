@@ -11,6 +11,7 @@ from hyperliquid.utils.signing import Tif
 
 from models.order import (
     BracketOrderResult,
+    OrderChild,
     OrderInfo,
     OrderResult,
     OrderSide,
@@ -62,13 +63,14 @@ def parse_order_status(status_str: str) -> OrderStatus:
     normalized = status_str.lower()
     if normalized in ("open", "order"):
         return OrderStatus.OPEN
-    if normalized == "filled":
-        return OrderStatus.FILLED
-    if normalized in ("canceled", "cancelled"):
+    if normalized.endswith(("canceled", "cancelled")) or normalized == "scheduledcancel":
         return OrderStatus.CANCELLED
-    if normalized in ("rejected", "failed"):
+    if normalized.endswith("rejected") or normalized == "failed":
         return OrderStatus.REJECTED
-    return OrderStatus.PARTIALLY_FILLED
+    try:
+        return OrderStatus(normalized)
+    except ValueError:
+        return OrderStatus.UNKNOWN
 
 
 def parse_order_tif(tif_value: Any) -> OrderTif | None:
@@ -125,12 +127,29 @@ def extract_order_trigger(order_data: Mapping[str, Any]) -> OrderTrigger | None:
     )
 
 
+def parse_open_orders(
+    rows: list[dict[str, Any]], resolve_coin: Callable[[str], str]
+) -> list[OrderInfo]:
+    """Preserve flat order rows and link only explicitly nested child IDs."""
+    orders = [
+        parse_order_info(row, status=OrderStatus.OPEN, resolve_coin=resolve_coin) for row in rows
+    ]
+    by_id = {order.order_id: order for order in orders}
+    for parent in orders:
+        for child in parent.children:
+            if child.order_id is not None and child.order_id in by_id:
+                by_id[child.order_id].parent_order_id = parent.order_id
+    return orders
+
+
 def parse_order_info(
     order_data: Mapping[str, Any],
     *,
     status: OrderStatus,
     resolve_coin: Callable[[str], str],
     order_id: int | None = None,
+    exchange_status: str | None = None,
+    status_timestamp: int | None = None,
 ) -> OrderInfo:
     """Build an OrderInfo model from a query_order_by_oid or frontendOpenOrders item."""
     resolved_order_id = int(order_id if order_id is not None else order_data["oid"])
@@ -151,8 +170,24 @@ def parse_order_info(
     avg_fill_px = order_data.get("averageFillPx")
     average_fill_price = Decimal(str(avg_fill_px)) if avg_fill_px else None
 
+    children = []
+    for child in order_data.get("children") or []:
+        # orderStatus can repeat the parent's OID on every attached exit.
+        child_id = int(child.get("oid") or 0)
+        children.append(
+            OrderChild(
+                order_id=child_id if child_id > 0 and child_id != resolved_order_id else None,
+                trigger=extract_order_trigger(child),
+            )
+        )
+
     return OrderInfo(
         order_id=resolved_order_id,
+        children=children,
+        is_position_tpsl=order_data.get("isPositionTpsl"),
+        cloid=order_data.get("cloid"),
+        exchange_status=exchange_status,
+        status_timestamp=status_timestamp,
         coin=resolve_coin(str(order_data.get("coin", ""))),
         side=OrderSide.BUY if order_data.get("side") == "B" else OrderSide.SELL,
         order_type=order_type,

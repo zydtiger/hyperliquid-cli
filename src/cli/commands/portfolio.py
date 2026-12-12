@@ -169,6 +169,7 @@ def _render_portfolio_human(data: dict[str, Any], _config: Config) -> None:
 
     open_orders = data.get("open_orders")
     if isinstance(open_orders, list) and open_orders:
+        headers = ["Order ID", "Coin", "Side", "Qty", "Price"]
         order_rows = [
             [
                 order.get("order_id", ""),
@@ -179,9 +180,13 @@ def _render_portfolio_human(data: dict[str, Any], _config: Config) -> None:
             ]
             for order in open_orders
         ]
+        if any(order.get("parent_order_id") for order in open_orders):
+            headers.append("Parent ID")
+            for row, order in zip(order_rows, open_orders, strict=True):
+                row.append(order.get("parent_order_id") or "")
         sections.append(
             formatter.format(
-                (["Order ID", "Coin", "Side", "Qty", "Price"], order_rows),
+                (headers, order_rows),
                 title=f"Open Orders ({len(open_orders)})",
             )
         )

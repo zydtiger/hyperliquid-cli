@@ -67,6 +67,8 @@ class TestHyperliquidClientOrderStatus:
             remaining_quantity=Decimal("0.002"),
             average_fill_price=None,
             status=OrderStatus.OPEN,
+            exchange_status="open",
+            status_timestamp=1762141573004,
             timestamp=1762141573004,
             reduce_only=False,
             time_in_force=OrderTif.GTC,
@@ -118,6 +120,8 @@ class TestHyperliquidClientOrderStatus:
             remaining_quantity=Decimal("0.0"),
             average_fill_price=Decimal("42500.5"),
             status=OrderStatus.FILLED,
+            exchange_status="filled",
+            status_timestamp=1762141573006,
             timestamp=1762141573005,
             reduce_only=False,
             time_in_force=None,  # Market orders typically don't have TIF
@@ -168,6 +172,8 @@ class TestHyperliquidClientOrderStatus:
             remaining_quantity=Decimal("0.0"),
             average_fill_price=Decimal("42500.5"),
             status=OrderStatus.FILLED,
+            exchange_status="filled",
+            status_timestamp=1762141573011,
             timestamp=1762141573010,
             reduce_only=False,
             time_in_force=OrderTif.IOC,
@@ -218,12 +224,14 @@ class TestHyperliquidClientOrderStatus:
             remaining_quantity=Decimal("0.5"),
             average_fill_price=Decimal("149.8"),
             status=OrderStatus.PARTIALLY_FILLED,
+            exchange_status="partially_filled",
+            status_timestamp=1762141573008,
             timestamp=1762141573007,
             reduce_only=False,
             time_in_force=OrderTif.IOC,
         )
 
-        mock_connection.retry_operation.return_value = expected_order
+        mock_connection.retry_operation.side_effect = mock_retry_operation
         mock_connection.info.query_order_by_oid.return_value = api_response
 
         result = client.get_order_status(220717680687)
@@ -269,6 +277,8 @@ class TestHyperliquidClientOrderStatus:
             remaining_quantity=Decimal("30000.0"),
             average_fill_price=None,
             status=OrderStatus.OPEN,
+            exchange_status="open",
+            status_timestamp=1762141573008,
             timestamp=1762141573007,
             reduce_only=False,
             time_in_force=None,
@@ -673,3 +683,118 @@ class TestHyperliquidClientGetOrderHistory:
 
         assert len(result) == 1
         assert result[0].order_id == 333001
+
+
+def test_bracket_links_use_explicit_ids(
+    client: HyperliquidClient,
+    mock_connection: Mock,
+    mock_retry_operation: Callable,
+    bracket_orders: list[dict[str, Any]],
+) -> None:
+    mock_connection.retry_operation.side_effect = mock_retry_operation
+    info = mock_connection.info
+    info.frontend_open_orders.return_value = bracket_orders
+    rows = client.get_open_orders()
+    assert [row.order_id for row in rows] == [12, 20, 30, 11, 10, 21]
+    by_id = {row.order_id: row for row in rows}
+    assert {oid: row.parent_order_id for oid, row in by_id.items()} == {
+        10: None,
+        11: 10,
+        12: 10,
+        20: None,
+        21: 20,
+        30: None,
+    }
+    assert [child.order_id for child in by_id[10].children] == [11, 12]
+    assert [child.trigger for child in by_id[10].children] == [by_id[11].trigger, by_id[12].trigger]
+    assert by_id[30].is_position_tpsl is True
+    assert by_id[11].is_position_tpsl is False
+    assert by_id[10].cloid == "0x" + "a" * 32
+    info.frontend_open_orders.assert_called_once()
+    info.query_order_by_oid.assert_not_called()
+
+
+@pytest.mark.parametrize("oid", [10, 11])
+def test_status_resolves_bracket_from_frontend(
+    oid: int,
+    client: HyperliquidClient,
+    mock_connection: Mock,
+    mock_retry_operation: Callable,
+    bracket_orders: list[dict[str, Any]],
+) -> None:
+    mock_connection.retry_operation.side_effect = mock_retry_operation
+    info = mock_connection.info
+    row = next(row for row in bracket_orders if row["oid"] == oid)
+    children = [{**child, "oid": oid} for child in row.get("children", [])]
+    info.query_order_by_oid.return_value = {
+        "order": {
+            "order": {**row, "children": children},
+            "status": "open",
+            "statusTimestamp": 2,
+        }
+    }
+    info.frontend_open_orders.return_value = bracket_orders
+    result = client.get_order_status(oid)
+    assert result.status_timestamp == 2
+    if oid == 10:
+        assert [child.order_id for child in result.children] == [11, 12]
+    else:
+        assert result.parent_order_id == 10
+    info.frontend_open_orders.assert_called_once()
+
+
+def test_status_no_self_link_when_frontend_unavailable(
+    client: HyperliquidClient,
+    mock_connection: Mock,
+    mock_retry_operation: Callable,
+    bracket_orders: list[dict[str, Any]],
+) -> None:
+    mock_connection.retry_operation.side_effect = mock_retry_operation
+    info = mock_connection.info
+    row = next(row for row in bracket_orders if row["oid"] == 20)
+    child = {**row["children"][0], "oid": 20}
+    info.query_order_by_oid.return_value = {
+        "order": {
+            "order": {**row, "children": [child]},
+            "status": "open",
+        }
+    }
+    info.frontend_open_orders.side_effect = RuntimeError("offline")
+    result = client.get_order_status(20)
+    assert result.children[0].order_id is None
+    assert result.children[0].trigger == OrderTrigger(
+        trigger_type=TriggerType.TAKE, trigger_price=Decimal("120")
+    )
+
+
+@pytest.mark.parametrize(
+    ("raw", "normalized"),
+    [
+        ("siblingFilledCanceled", "cancelled"),
+        ("scheduledCancel", "cancelled"),
+        ("reduceOnlyRejected", "rejected"),
+        ("triggered", "triggered"),
+        ("unexpected", "unknown"),
+    ],
+)
+def test_status_preserves_exchange_reason(
+    raw: str,
+    normalized: str,
+    client: HyperliquidClient,
+    mock_connection: Mock,
+    mock_retry_operation: Callable,
+) -> None:
+    mock_connection.retry_operation.side_effect = mock_retry_operation
+    info = mock_connection.info
+    info.query_order_by_oid.return_value = {
+        "order": {
+            "order": {"oid": 10, "coin": "ETH", "side": "A", "sz": "1"},
+            "status": raw,
+            "statusTimestamp": 123,
+        }
+    }
+    result = client.get_order_status(10)
+    assert result.status.value == normalized
+    assert result.exchange_status == raw
+    assert result.status_timestamp == 123
+    info.frontend_open_orders.assert_not_called()

@@ -38,6 +38,8 @@ class OrderStatus(StrEnum):
     CANCELLED = "cancelled"
     REJECTED = "rejected"
     PARTIALLY_FILLED = "partially_filled"
+    TRIGGERED = "triggered"
+    UNKNOWN = "unknown"
 
 
 class OrderType(StrEnum):
@@ -108,6 +110,13 @@ class BracketOrderResult(BaseModel):
     trigger_results: list[TriggerOrderResultItem]
 
 
+class OrderChild(BaseModel):
+    """Attached exit. A missing ID means the exchange did not identify it reliably."""
+
+    order_id: int | None
+    trigger: OrderTrigger | None
+
+
 class OrderInfo(BaseModel):
     """Detailed information about an order."""
 
@@ -127,6 +136,12 @@ class OrderInfo(BaseModel):
     trigger: OrderTrigger | None = Field(
         None, description="Trigger configuration for conditional orders"
     )
+    children: list[OrderChild] = Field(default_factory=list)
+    parent_order_id: int | None = None
+    is_position_tpsl: bool | None = None
+    cloid: str | None = None
+    exchange_status: str | None = None
+    status_timestamp: int | None = None
 
 
 class OrderHistoryEntry(BaseModel):

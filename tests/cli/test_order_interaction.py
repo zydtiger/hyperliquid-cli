@@ -15,6 +15,7 @@ from models import (
     LimitOrder,
     MarketOrder,
     NetworkType,
+    OrderChild,
     OrderInfo,
     OrderResult,
     OrderSide,
@@ -245,6 +246,37 @@ def test_open_orders_formatter_shows_trigger_columns_only_when_needed() -> None:
     assert "TAKE" in output
     assert "$0.1" in output
     assert "N/A" not in output
+
+
+def test_bracket_formatter_shows_parent_and_exit() -> None:
+    entry = make_order_info(
+        100,
+        coin="ETH",
+        side=OrderSide.BUY,
+        order_type=OrderType.LIMIT,
+        quantity=Decimal("1"),
+        price=Decimal("2000"),
+        status=OrderStatus.OPEN,
+        reduce_only=False,
+    )
+    trigger = OrderTrigger(trigger_type=TriggerType.TAKE, trigger_price=Decimal("2200"))
+    entry.children = [OrderChild(order_id=101, trigger=trigger)]
+    exit_order = make_order_info(
+        101,
+        coin="ETH",
+        side=OrderSide.SELL,
+        order_type=OrderType.MARKET,
+        quantity=Decimal("1"),
+        price=None,
+        status=OrderStatus.OPEN,
+        reduce_only=True,
+        trigger=trigger,
+    )
+    exit_order.parent_order_id = 100
+    formatter = OrderFormatter()
+    assert "101 TAKE @ $2200" in formatter.format(entry)
+    assert "Parent ID   : 100" in formatter.format(exit_order)
+    assert "Parent ID" in formatter.format([entry, exit_order])
 
 
 def test_open_orders_formatter_omits_trigger_columns_when_absent() -> None:

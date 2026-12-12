@@ -104,10 +104,23 @@ class OrderFormatter(
 
         # Basic order information
         lines.append(self._format_field("Order ID", order.order_id))
+        if order.cloid:
+            lines.append(self._format_field("Client ID", order.cloid))
+        if order.parent_order_id is not None:
+            lines.append(self._format_field("Parent ID", order.parent_order_id))
+        if order.is_position_tpsl:
+            lines.append(self._format_field("Position TP/SL", "Yes"))
+        for child in order.children:
+            detail = str(child.order_id or "unknown")
+            if child.trigger:
+                detail += f" {child.trigger.trigger_type.name} @ ${child.trigger.trigger_price}"
+            lines.append(self._format_field("Child order", detail))
         lines.append(self._format_field("Coin", order.coin))
         lines.append(self._format_field("Side", order.side.upper()))
         lines.append(self._format_field("Type", order.order_type.upper()))
         lines.append(self._format_field("Status", self._format_status(order.status)))
+        if order.exchange_status and order.exchange_status != order.status.value:
+            lines.append(self._format_field("Exchange", order.exchange_status))
 
         # Quantity information
         lines.append(self._format_field("Quantity", order.quantity))
@@ -200,6 +213,9 @@ class OrderFormatter(
         show_trigger_columns = any(order.trigger is not None for order in orders)
         if show_trigger_columns:
             headers.extend(["Trigger Type", "Trigger Px"])
+        show_parent = any(order.parent_order_id is not None for order in orders)
+        if show_parent:
+            headers.append("Parent ID")
 
         rows = []
         for order in orders:
@@ -225,6 +241,8 @@ class OrderFormatter(
                         (f"${order.trigger.trigger_price}" if order.trigger is not None else ""),
                     ]
                 )
+            if show_parent:
+                row.append(str(order.parent_order_id or ""))
             rows.append(row)
 
         table_formatter = TableFormatter()

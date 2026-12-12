@@ -101,6 +101,19 @@ In `--json` mode, every command prints one compact JSON line (`sort_keys=True`) 
   `{"as_of":"...","command":"<cmd>","error":{"message":"...","type":"<ExcClass>"},"ok":false,"source":{"account_address":"...","network":"mainnet"}}`
 - **`portfolio --json`**: emits the unified portfolio snapshot directly with top-level `ok`, `as_of`, `source`, `account`, `allocation`, `portfolio`, `perp_positions`, `spot_balances`, `staking`, `vaults`, `open_orders`, `closed_today`, and `errors`.
 
+### Order relationships
+
+`open-orders` and `portfolio.open_orders` keep the exchange's flat list. An entry's
+`children` contains summaries with `order_id` and `trigger`. Each listed exit links
+back via `parent_order_id`. Count the top-level rows only. `is_position_tpsl`
+identifies position-level exits, and `cloid` is the optional client order ID.
+A listed exit can still be waiting for the entry to fill.
+
+`order-status` also returns the original `exchange_status` and `status_timestamp`
+(milliseconds). For an open bracket it can consult `frontendOpenOrders` to resolve
+the parent or replace a child ID that repeats the entry ID. Unverified IDs are
+`null`. A missing parent ID alone does not establish that an exit is orphaned.
+
 ### Interactive REPL
 
 Launch the interactive session with no subcommand or via `repl`:

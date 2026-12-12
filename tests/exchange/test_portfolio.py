@@ -971,3 +971,20 @@ class TestPortfolioErrorsAndReadOnlyGuarantee:
         assert payload["ok"] is True
         assert payload["source"]["network"] == "testnet"
         assert isinstance(HyperliquidConnection, type)
+
+
+def test_portfolio_bracket_json(
+    client: HyperliquidClient,
+    mock_connection: Mock,
+    mock_retry_operation: Callable[..., Any],
+    bracket_orders: list[dict[str, Any]],
+) -> None:
+    info = _configure_full_mock(mock_connection, mock_retry_operation, open_orders=bracket_orders)
+    rows = client.get_portfolio().to_json_dict()["open_orders"]
+    by_id = {row["order_id"]: row for row in rows}
+    assert len(rows) == len(by_id) == 6
+    assert by_id[21]["parent_order_id"] == 20
+    assert by_id[20]["children"][0]["order_id"] == 21
+    assert by_id[20]["children"][0]["trigger"] == {"trigger_type": "take", "trigger_price": 120}
+    assert by_id[30]["parent_order_id"] is None
+    info.frontend_open_orders.assert_called_once()

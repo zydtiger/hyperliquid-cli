@@ -835,3 +835,36 @@ def expected_order_history() -> list[OrderHistoryEntry]:
             status=OrderStatus.FILLED,
         ),
     ]
+
+
+@pytest.fixture
+def bracket_orders() -> list[dict[str, Any]]:
+    """Two brackets and a position TP with identical prices and timestamps."""
+    entry = {"coin": "ETH", "side": "B", "limitPx": "100", "sz": "1", "timestamp": 1}
+    tp = {
+        **entry,
+        "oid": 11,
+        "side": "A",
+        "reduceOnly": True,
+        "isTrigger": True,
+        "triggerPx": "120",
+        "triggerCondition": "Price above 120",
+        "orderType": "Take Profit Market",
+        "isPositionTpsl": False,
+    }
+    sl = {
+        **tp,
+        "oid": 12,
+        "triggerPx": "90",
+        "triggerCondition": "Price below 90",
+        "orderType": "Stop Market",
+    }
+    other = {**tp, "oid": 21}
+    return [
+        sl,
+        {**entry, "oid": 20, "children": [other]},
+        {**tp, "oid": 30, "isPositionTpsl": True},
+        tp,
+        {**entry, "oid": 10, "children": [tp, sl], "cloid": "0x" + "a" * 32},
+        other,
+    ]
