@@ -25,6 +25,7 @@ from models.config import Config, HyperliquidConfig, NetworkType, TradingConfig
 from models.order import (
     LimitOrder,
     MarketOrder,
+    OrderFill,
     OrderHistoryEntry,
     OrderInfo,
     OrderSide,
@@ -729,12 +730,12 @@ def sample_historical_orders_response() -> list[dict[str, Any]]:
         {
             "status": "filled",
             "statusTimestamp": 1762271507000,
-            "order": {"coin": "ETH", "side": "B", "oid": 333001},
+            "order": {"coin": "ETH", "side": "B", "oid": 333001, "timestamp": 1762271506400},
         },
         {
             "status": "filled",
             "statusTimestamp": 1762271506000,
-            "order": {"coin": "BTC", "side": "S", "oid": 333002},
+            "order": {"coin": "BTC", "side": "S", "oid": 333002, "timestamp": 1762271505800},
         },
         {
             "status": "canceled",
@@ -818,6 +819,26 @@ def expected_order_history() -> list[OrderHistoryEntry]:
             closed_pnl=Decimal("0.296000"),
             order_id=333001,
             status=OrderStatus.FILLED,
+            fills=[
+                OrderFill(
+                    time=1762271506500,
+                    price=Decimal("2020"),
+                    size=Decimal("0.002"),
+                    fee=Decimal("0.0015"),
+                    fee_usdc=Decimal("0.0015"),
+                    fee_token="USDC",  # noqa: S106 - fee token symbol
+                    gross_closed_pnl=Decimal("0.1"),
+                ),
+                OrderFill(
+                    time=1762271506600,
+                    price=Decimal("2021"),
+                    size=Decimal("0.003"),
+                    fee=Decimal("0.0025"),
+                    fee_usdc=Decimal("0.0025"),
+                    fee_token="USDC",  # noqa: S106 - fee token symbol
+                    gross_closed_pnl=Decimal("0.2"),
+                ),
+            ],
         ),
         OrderHistoryEntry(
             time=1762271506000,
@@ -833,6 +854,17 @@ def expected_order_history() -> list[OrderHistoryEntry]:
             closed_pnl=Decimal("9.500000"),
             order_id=333002,
             status=OrderStatus.FILLED,
+            fills=[
+                OrderFill(
+                    time=1762271505900,
+                    price=Decimal("50000"),
+                    size=Decimal("0.01"),
+                    fee=Decimal("0.00001"),
+                    fee_usdc=Decimal("0.5"),
+                    fee_token="BTC",  # noqa: S106 - fee token symbol
+                    gross_closed_pnl=Decimal("10"),
+                ),
+            ],
         ),
     ]
 

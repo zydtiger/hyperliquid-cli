@@ -114,6 +114,24 @@ A listed exit can still be waiting for the entry to fill.
 the parent or replace a child ID that repeats the entry ID. Unverified IDs are
 `null`. A missing parent ID alone does not establish that an exit is orphaned.
 
+### Execution history
+
+`order-history` shows the order ID, liquidity role and fill count alongside
+the existing totals. Use `order-history --json` for the full trace.
+
+- Each row contains `liquidity`, `fill_count` and a chronological `fills` array.
+  Each fill includes `time` (Unix ms), trade ID `tid`, transaction `hash`,
+  `crossed`, `liquidity`, `price`, `size`, `fee`, `fee_token`, `fee_usdc` and
+  `gross_closed_pnl`. Multiple fills can share a timestamp and hash.
+- A fill with `crossed=false` is a maker execution and `crossed=true` is a taker
+  execution. An order with both roles is `mixed`. Missing data yields `unknown`
+  when the role cannot be established.
+- By default the CLI looks up completed orders and requests fills from their
+  creation times. With `--since`, counts, roles and totals include only fills
+  at or after the requested time, even for orders that began earlier.
+  `--limit` counts orders. The exchange [limits fill history](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/info-endpoint)
+  to the latest 10,000 fills, so earlier executions may be absent.
+
 ### Interactive REPL
 
 Launch the interactive session with no subcommand or via `repl`:

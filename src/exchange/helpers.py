@@ -7,7 +7,7 @@ from decimal import Decimal
 from typing import Any
 
 from models.api import LeverageType
-from models.order import OrderHistoryEntry, OrderStatus
+from models.order import OrderFill, OrderHistoryEntry, OrderStatus
 
 SPOT_PAIR_TOKEN_COUNT = 2
 
@@ -86,140 +86,81 @@ def normalize_spot_order_symbol(coin: str, spot_symbol_map: Mapping[str, str]) -
     return coin
 
 
-def aggregate_fills_by_order(fills: list[dict[str, Any]]) -> dict[int, dict[str, Any]]:
-    """Aggregate fill-level data into order-level history rows."""
-    aggregated: dict[int, dict[str, Any]] = {}
-
+def aggregate_fills_by_order(fills: list[dict[str, Any]]) -> dict[int, OrderHistoryEntry]:
+    """Build each order's totals and execution trace from the same fills."""
+    grouped: dict[int, list[OrderFill]] = {}
+    symbols: dict[int, str] = {}
+    directions: dict[int, str] = {}
     for fill in fills:
-        oid = fill.get("oid")
-        if oid is None:
+        if fill.get("oid") is None:
             continue
-
-        order_id = int(oid)
-        row = aggregated.setdefault(
-            order_id,
-            {
-                "coin": str(fill.get("coin", "")),
-                "gross_closed_pnl": Decimal("0"),
-                "net_closed_pnl": Decimal("0"),
-                "fee": Decimal("0"),
-                "fee_usdc": Decimal("0"),
-                "fee_token": str(fill.get("feeToken", "USDC")),
-                "size": Decimal("0"),
-                "notional": Decimal("0"),
-                "dir": str(fill.get("dir", "")),
-                "last_fill_time": 0,
-            },
-        )
-        size = decimal_value(fill.get("sz"))
+        oid = int(fill["oid"])
+        coin = str(fill.get("coin", ""))
+        symbols[oid] = symbols.get(oid) or coin
+        directions[oid] = directions.get(oid) or str(fill.get("dir", ""))
         price = decimal_value(fill.get("px"))
         fee = decimal_value(fill.get("fee"))
-        gross_closed_pnl = decimal_value(fill.get("closedPnl"))
-        fee_usdc = fee_to_usdc(
-            fee,
-            str(fill.get("feeToken", "USDC")),
-            str(fill.get("coin", "")),
-            price,
+        token = str(fill.get("feeToken", "USDC"))
+        grouped.setdefault(oid, []).append(
+            OrderFill(
+                time=int(fill.get("time", 0)),
+                tid=fill.get("tid"),
+                hash=fill.get("hash"),
+                crossed=fill.get("crossed"),
+                price=price,
+                size=decimal_value(fill.get("sz")),
+                fee=fee,
+                fee_token=token,
+                fee_usdc=fee_to_usdc(fee, token, coin, price),
+                gross_closed_pnl=decimal_value(fill.get("closedPnl")),
+            )
         )
 
-        row["gross_closed_pnl"] += gross_closed_pnl
-        row["net_closed_pnl"] += gross_closed_pnl - fee_usdc
-        row["fee"] += fee
-        row["fee_usdc"] += fee_usdc
-        row["size"] += size
-        row["notional"] += size * price
-        row["last_fill_time"] = max(row["last_fill_time"], int(fill.get("time", 0)))
-        if not row["coin"]:
-            row["coin"] = str(fill.get("coin", ""))
-        if not row["dir"]:
-            row["dir"] = str(fill.get("dir", ""))
-        if not row["fee_token"]:
-            row["fee_token"] = str(fill.get("feeToken", "USDC"))
-
-    return aggregated
+    rows = {}
+    for oid, executions in grouped.items():
+        executions.sort(key=lambda f: f.time)
+        size = sum((f.size for f in executions), Decimal(0))
+        notional = sum((f.price * f.size for f in executions), Decimal(0))
+        fee_usdc = sum((f.fee_usdc for f in executions), Decimal(0))
+        gross = sum((f.gross_closed_pnl for f in executions), Decimal(0))
+        rows[oid] = OrderHistoryEntry(
+            time=executions[-1].time,
+            coin=symbols[oid],
+            direction=directions[oid],
+            price=notional / size if size > 0 else Decimal(0),
+            size=size,
+            notional=notional,
+            fee=sum((f.fee for f in executions), Decimal(0)),
+            fee_usdc=fee_usdc,
+            fee_token=executions[0].fee_token,
+            gross_closed_pnl=gross,
+            closed_pnl=gross - fee_usdc,
+            order_id=oid,
+            status=OrderStatus.FILLED,
+            fills=executions,
+        )
+    return rows
 
 
 def build_order_history_entries(
     historical_orders: list[dict[str, Any]],
-    fills_by_order: dict[int, dict[str, Any]],
+    fills_by_order: dict[int, OrderHistoryEntry],
     limit: int,
-    resolve_coin: Callable[[str], str] | None = None,
+    resolve_coin: Callable[[str], str],
 ) -> list[OrderHistoryEntry]:
-    """Build filled-order history entries from historical orders and aggregated fills."""
-    rows: list[OrderHistoryEntry] = []
-
+    """Apply exchange completion times and symbols to matched orders."""
+    rows = []
     for entry in historical_orders:
-        status = str(entry.get("status", "")).lower()
-        if status != OrderStatus.FILLED.value:
+        order = entry["order"]
+        summary = fills_by_order.get(int(order["oid"]))
+        if summary is None:
             continue
-
-        order = entry.get("order", {})
-        order_id = int(order["oid"])
-        fill_summary = fills_by_order.get(order_id)
-        if fill_summary is None:
-            continue
-
-        filled_size = fill_summary["size"]
-        avg_price = fill_summary["notional"] / filled_size if filled_size > 0 else Decimal("0")
-
-        coin = str(order.get("coin", ""))
-        if resolve_coin is not None:
-            coin = resolve_coin(coin)
-
-        rows.append(
-            OrderHistoryEntry(
-                time=int(entry.get("statusTimestamp") or fill_summary["last_fill_time"]),
-                coin=coin,
-                direction=fill_summary["dir"] or str(order.get("side", "")),
-                price=avg_price,
-                size=filled_size,
-                notional=fill_summary["notional"],
-                fee=fill_summary["fee"],
-                fee_usdc=fill_summary["fee_usdc"],
-                fee_token=fill_summary["fee_token"],
-                gross_closed_pnl=fill_summary["gross_closed_pnl"],
-                closed_pnl=fill_summary["net_closed_pnl"],
-                order_id=order_id,
-                status=OrderStatus.FILLED,
-            )
-        )
+        summary.time = int(entry.get("statusTimestamp") or summary.time)
+        summary.coin = resolve_coin(str(order.get("coin") or summary.coin))
+        summary.direction = summary.direction or str(order.get("side", ""))
+        rows.append(summary)
         if len(rows) >= limit:
             break
-
-    return rows
-
-
-def build_order_history_from_fills(
-    fills_by_order: dict[int, dict[str, Any]],
-    limit: int,
-) -> list[OrderHistoryEntry]:
-    """Build filled-order history entries directly from aggregated user fills."""
-    sorted_items = sorted(
-        fills_by_order.items(),
-        key=lambda item: (int(item[1]["last_fill_time"]), item[0]),
-        reverse=True,
-    )
-    rows: list[OrderHistoryEntry] = []
-    for order_id, fill_summary in sorted_items[:limit]:
-        filled_size = fill_summary["size"]
-        avg_price = fill_summary["notional"] / filled_size if filled_size > 0 else Decimal("0")
-        rows.append(
-            OrderHistoryEntry(
-                time=int(fill_summary["last_fill_time"]),
-                coin=str(fill_summary.get("coin", "")),
-                direction=str(fill_summary["dir"]),
-                price=avg_price,
-                size=filled_size,
-                notional=fill_summary["notional"],
-                fee=fill_summary["fee"],
-                fee_usdc=fill_summary["fee_usdc"],
-                fee_token=fill_summary["fee_token"],
-                gross_closed_pnl=fill_summary["gross_closed_pnl"],
-                closed_pnl=fill_summary["net_closed_pnl"],
-                order_id=order_id,
-                status=OrderStatus.FILLED,
-            )
-        )
     return rows
 
 

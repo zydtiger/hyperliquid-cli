@@ -12,12 +12,14 @@ from models.order import OrderHistoryEntry, OrderInfo, OrderStatus
 from .helpers import (
     aggregate_fills_by_order,
     build_order_history_entries,
-    build_order_history_from_fills,
 )
 from .order_parsing import parse_open_orders, parse_order_info, parse_order_status
 
 if TYPE_CHECKING:
     from .hyperliquid_client import HyperliquidClient
+
+FILL_PAGE_SIZE = 2000
+TIME_PAGE_SIZE = 500
 
 
 def get_order_status(client: HyperliquidClient, order_id: int) -> OrderInfo:
@@ -76,6 +78,33 @@ def get_open_orders(client: HyperliquidClient) -> list[OrderInfo]:
     return client.connection.retry_operation(_get_open_orders)
 
 
+def _history_fills(
+    client: HyperliquidClient, address: str, start_time: int
+) -> dict[int, OrderHistoryEntry]:
+    """Page on inclusive timestamps without splitting simultaneous executions."""
+    fills = []
+    while True:
+        page = [
+            fill
+            for fill in client.connection.info.user_fills_by_time(address, start_time)
+            if int(fill["time"]) >= start_time
+        ]
+        times = {int(fill["time"]) for fill in page}
+        if len(page) < FILL_PAGE_SIZE and len(times) < TIME_PAGE_SIZE:
+            fills.extend(page)
+            break
+        # Refetch the entire boundary millisecond, which may span pages.
+        boundary = max(times)
+        if boundary <= start_time:
+            raise ExchangeError("Too many fills at one timestamp to paginate safely")
+        fills.extend(fill for fill in page if int(fill["time"]) < boundary)
+        start_time = boundary
+
+    return aggregate_fills_by_order(
+        [{**fill, "coin": client._resolve_coin_symbol(str(fill.get("coin", "")))} for fill in fills]
+    )
+
+
 def get_order_history(
     client: HyperliquidClient,
     limit: int,
@@ -87,17 +116,10 @@ def get_order_history(
     def _get_order_history() -> list[OrderHistoryEntry]:
         try:
             if since_ms is not None:
-                fills = client.connection.info.user_fills_by_time(address, since_ms)
-                resolved_fills = [
-                    {
-                        **fill,
-                        "coin": client._resolve_coin_symbol(str(fill.get("coin", ""))),
-                    }
-                    for fill in fills
-                    if int(fill.get("time", 0)) >= since_ms
-                ]
-                fills_by_order = aggregate_fills_by_order(resolved_fills)
-                return build_order_history_from_fills(fills_by_order, limit)
+                summaries = _history_fills(client, address, since_ms)
+                return sorted(
+                    summaries.values(), key=lambda row: (row.time, row.order_id), reverse=True
+                )[:limit]
 
             historical_orders = sorted(
                 client.connection.info.historical_orders(address),
@@ -114,20 +136,14 @@ def get_order_history(
 
             candidate_count = min(limit, len(filled_entries))
             while candidate_count > 0:
-                start_time = int(filled_entries[candidate_count - 1].get("statusTimestamp") or 0)
-                fills = client.connection.info.user_fills_by_time(address, start_time)
-                fills_by_order = aggregate_fills_by_order(
-                    [
-                        {
-                            **fill,
-                            "coin": client._resolve_coin_symbol(str(fill.get("coin", ""))),
-                        }
-                        for fill in fills
-                    ]
+                candidates = filled_entries[:candidate_count]
+                start_time = min(
+                    int(entry["order"].get("timestamp") or entry.get("statusTimestamp") or 0)
+                    for entry in candidates
                 )
                 rows = build_order_history_entries(
-                    filled_entries[:candidate_count],
-                    fills_by_order,
+                    candidates,
+                    _history_fills(client, address, start_time),
                     limit,
                     resolve_coin=client._resolve_coin_symbol,
                 )

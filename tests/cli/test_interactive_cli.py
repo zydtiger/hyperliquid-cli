@@ -233,6 +233,8 @@ def test_order_history_defaults_to_ten(
 
     assert created_apis[0].calls == [10]
     assert "Order History (1)" in output
+    assert "Order ID" in output and "333001" in output
+    assert "Liquidity" in output and "Fills" in output
     assert "Time" in output
     assert "Closed PnL" in output
 

@@ -8,7 +8,7 @@ order-related configurations used in the Hyperliquid trading system.
 from decimal import Decimal
 from enum import Enum, StrEnum
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, computed_field
 
 # ============================================================================
 # ORDER ENUMS
@@ -144,6 +144,28 @@ class OrderInfo(BaseModel):
     status_timestamp: int | None = None
 
 
+class OrderFill(BaseModel):
+    """One exchange execution within a history row."""
+
+    time: int
+    tid: int | None = None
+    hash: str | None = None
+    crossed: bool | None = None
+    price: Decimal
+    size: Decimal
+    fee: Decimal
+    fee_token: str
+    fee_usdc: Decimal
+    gross_closed_pnl: Decimal
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def liquidity(self) -> str:
+        if self.crossed is None:
+            return "unknown"
+        return "taker" if self.crossed else "maker"
+
+
 class OrderHistoryEntry(BaseModel):
     """Aggregated filled-order history entry."""
 
@@ -160,6 +182,22 @@ class OrderHistoryEntry(BaseModel):
     closed_pnl: Decimal = Field(..., description="Closed PnL after fees")
     order_id: int = Field(..., description="Order identifier")
     status: OrderStatus = Field(..., description="Historical order status")
+    fills: list[OrderFill] = Field(default_factory=list)
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def fill_count(self) -> int:
+        return len(self.fills)
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def liquidity(self) -> str:
+        roles = {fill.liquidity for fill in self.fills}
+        if {"maker", "taker"} <= roles:
+            return "mixed"
+        if len(roles) == 1:
+            return next(iter(roles))
+        return "unknown"
 
 
 class CancelOrderRequest(BaseModel):

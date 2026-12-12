@@ -254,12 +254,27 @@ class OrderFormatter(
         if not entries:
             return "No filled orders found."
 
-        headers = ["Time", "Coin", "Direction", "Price", "Size", "Value", "Fee", "Closed PnL"]
+        headers = [
+            "Time",
+            "Order ID",
+            "Coin",
+            "Direction",
+            "Liquidity",
+            "Fills",
+            "Price",
+            "Size",
+            "Value",
+            "Fee",
+            "Closed PnL",
+        ]
         rows = [
             [
                 self._format_timestamp(entry.time),
+                str(entry.order_id),
                 entry.coin,
                 entry.direction,
+                entry.liquidity,
+                str(entry.fill_count),
                 self._format_price(entry.price),
                 f"{entry.size:,.6f}",
                 f"${entry.notional:,.2f}",
@@ -269,8 +284,7 @@ class OrderFormatter(
             for entry in entries
         ]
 
-        table_formatter = TableFormatter()
-        return table_formatter.format((headers, rows), title=f"Order History ({len(entries)})")
+        return TableFormatter().format((headers, rows), title=f"Order History ({len(entries)})")
 
     def _format_fee(self, fee: Decimal, fee_token: str) -> str:
         """Format fee with token symbol."""

@@ -473,6 +473,110 @@ class TestHyperliquidClientGetOpenOrders:
 class TestHyperliquidClientGetOrderHistory:
     """Test cases for the get_order_history method."""
 
+    @pytest.mark.parametrize("since_ms", [None, 120])
+    def test_individual_fills(
+        self,
+        client: HyperliquidClient,
+        mock_connection: Mock,
+        mock_retry_operation: Callable,
+        since_ms: int | None,
+    ) -> None:
+        mock_connection.retry_operation.side_effect = mock_retry_operation
+        info = mock_connection.info
+        info.historical_orders.return_value = [
+            {
+                "status": "filled",
+                "statusTimestamp": 200,
+                "order": {"coin": "ETH", "side": "B", "oid": 1, "timestamp": 100},
+            }
+        ]
+        fill = {
+            "oid": 1,
+            "coin": "ETH",
+            "dir": "Open Long",
+            "px": "10",
+            "sz": "2",
+            "fee": "0.1",
+            "feeToken": "USDC",
+            "time": 120,
+            "hash": "0xabc",
+        }
+        info.user_fills_by_time.return_value = [
+            {**fill, "tid": 2, "crossed": False},
+            {**fill, "tid": 3, "crossed": True},
+            {**fill, "tid": 1, "time": 110, "crossed": False},
+        ]
+        (row,) = client.get_order_history(limit=1, since_ms=since_ms)
+        assert info.user_fills_by_time.call_args.args[1] == (since_ms or 100)
+        assert row.liquidity == "mixed"
+        assert row.fill_count == (3 if since_ms is None else 2)
+        assert row.size == row.fill_count * 2
+        payload = row.model_dump(mode="json")
+        assert payload["liquidity"] == "mixed"
+        assert payload["fill_count"] == len(payload["fills"])
+        assert [f.tid for f in row.fills] == ([1, 2, 3] if since_ms is None else [2, 3])
+        maker, taker = row.fills[-2:]
+        assert maker.time == taker.time == 120
+        assert maker.hash == taker.hash == "0xabc"
+        assert (maker.crossed, maker.liquidity) == (False, "maker")
+        assert (taker.crossed, taker.liquidity) == (True, "taker")
+        assert maker.price == 10 and maker.size == 2
+        assert maker.fee == maker.fee_usdc == Decimal("0.1")
+        assert maker.fee_token == fill["feeToken"]
+
+    def test_pagination_keeps_all_boundary_fills_once(
+        self,
+        client: HyperliquidClient,
+        mock_connection: Mock,
+        mock_retry_operation: Callable,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.setattr("exchange.order_query_ops.FILL_PAGE_SIZE", 3)
+        mock_connection.retry_operation.side_effect = mock_retry_operation
+        query = mock_connection.info.user_fills_by_time
+        fill = {"oid": 1, "coin": "ETH", "sz": "1", "px": "10"}
+        first, second, third, fourth = [
+            {**fill, "time": time, "tid": tid} for tid, time in enumerate([1, 2, 3, 3])
+        ]
+        query.side_effect = [[third, second, first], [fourth, third]]
+        (row,) = client.get_order_history(1, since_ms=1)
+        assert query.call_args.args[1] == 3
+        assert sorted(f.tid for f in row.fills if f.tid is not None) == [0, 1, 2, 3]
+        assert row.notional == 40
+
+    def test_pagination_stops_if_one_timestamp_fills_a_page(
+        self,
+        client: HyperliquidClient,
+        mock_connection: Mock,
+        mock_retry_operation: Callable,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.setattr("exchange.order_query_ops.FILL_PAGE_SIZE", 2)
+        mock_connection.retry_operation.side_effect = mock_retry_operation
+        mock_connection.info.user_fills_by_time.return_value = [{"time": 1}, {"time": 1}]
+        with pytest.raises(ExchangeError, match="paginate safely"):
+            client.get_order_history(1, since_ms=1)
+
+    @pytest.mark.parametrize(
+        ("crossed", "role"), [(False, "maker"), (True, "taker"), (None, "unknown")]
+    )
+    def test_liquidity(
+        self,
+        client: HyperliquidClient,
+        mock_connection: Mock,
+        mock_retry_operation: Callable,
+        crossed: bool | None,
+        role: str,
+    ) -> None:
+        mock_connection.retry_operation.side_effect = mock_retry_operation
+        fill: dict[str, Any] = {"oid": 1, "time": 100, "coin": "ETH", "sz": "1", "px": "2"}
+        if crossed is not None:
+            fill["crossed"] = crossed
+        mock_connection.info.user_fills_by_time.return_value = [fill]
+        (row,) = client.get_order_history(limit=1, since_ms=100)
+        assert row.liquidity == row.fills[0].liquidity == role
+        assert row.fills[0].tid is None and row.fills[0].hash is None
+
     def test_get_order_history_success(
         self,
         client: HyperliquidClient,
@@ -517,7 +621,7 @@ class TestHyperliquidClientGetOrderHistory:
         assert result == [expected_order_history[0]]
         mock_connection.info.user_fills_by_time.assert_called_once_with(
             "0x1234567890123456789012345678901234567890",
-            1762271507000,
+            1762271506400,
         )
 
     def test_get_order_history_expands_until_limit_is_reached(
@@ -534,7 +638,7 @@ class TestHyperliquidClientGetOrderHistory:
         mock_connection.info.historical_orders.return_value = sample_historical_orders_response
 
         def fills_for_start_time(_address: str, start_time: int) -> list[dict[str, Any]]:
-            if start_time == 1762271506000:
+            if start_time == 1762271505800:
                 return sample_user_fills_response[:2]
             if start_time == 1762271504000:
                 return sample_user_fills_response
@@ -547,7 +651,7 @@ class TestHyperliquidClientGetOrderHistory:
         assert result == expected_order_history
         assert mock_connection.info.user_fills_by_time.call_args_list[0].args == (
             "0x1234567890123456789012345678901234567890",
-            1762271506000,
+            1762271505800,
         )
         assert mock_connection.info.user_fills_by_time.call_args_list[1].args == (
             "0x1234567890123456789012345678901234567890",
@@ -613,7 +717,7 @@ class TestHyperliquidClientGetOrderHistory:
             {
                 "status": "filled",
                 "statusTimestamp": 1762271507000,
-                "order": {"coin": "@142", "side": "B", "oid": 333142},
+                "order": {"coin": "@142", "side": "B", "oid": 333142, "timestamp": 1762271506800},
             }
         ]
         mock_connection.info.user_fills_by_time.return_value = [
@@ -642,6 +746,7 @@ class TestHyperliquidClientGetOrderHistory:
         assert len(result) == 1
         assert result[0].coin == "BTC/USDC"
         assert result[0].fee_usdc == Decimal("0.500000")
+        assert result[0].fills[0].fee_usdc == result[0].fee_usdc
 
     def test_get_order_history_with_since_ms_uses_user_fills_by_time(
         self,
