@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "hyperliquid-cli"
-version = "0.4.0"
+version = "0.4.1"
 description = "A Hyperliquid smart order trading system CLI"
 authors = [
     {name = "tigerding", email = "zhiyuanding01@gmail.com"}
@@ -32,6 +32,11 @@ dependencies = [
     "PyYAML>=6.0.0",
     "httpx>=0.28.1",
     "textual>=8.2.8",
+    # Keep security fixes in effect for wheel installs that do not use uv.lock.
+    "certifi>=2026.10.19",
+    "msgpack>=1.2.3",
+    "pygments>=2.20.0",
+    "urllib3>=2.8.0",
 ]
 
 [dependency-groups]
