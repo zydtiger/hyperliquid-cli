@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=84.0.0", "wheel"]
+requires = ["setuptools>=84.2.1", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -22,29 +22,29 @@ classifiers = [
 ]
 
 dependencies = [
-    "hyperliquid-python-sdk>=0.24.0",
+    "hyperliquid-python-sdk>=0.24.1",
     "eth-account>=0.13.0",
     "prompt_toolkit>=3.0.53",
     "requests>=2.34.2",
-    "python-dotenv>=1.2.3",
-    "typer>=0.27.2",
-    "pydantic>=2.13.5",
+    "python-dotenv>=1.2.4",
+    "typer>=0.29.3",
+    "pydantic>=2.14.4",
     "PyYAML>=6.0.0",
-    "httpx>=0.28.1",
+    "httpx>=0.29.0",
     "textual>=8.2.8",
     # Keep security fixes in effect for wheel installs that do not use uv.lock.
-    "certifi>=2026.10.19",
-    "msgpack>=1.2.3",
-    "pygments>=2.20.0",
+    "certifi>=2026.11.20",
+    "msgpack>=1.2.4",
+    "pygments>=2.21.0",
     "urllib3>=2.8.0",
 ]
 
 [dependency-groups]
 dev = [
-    "pytest>=9.1.1",
+    "pytest>=9.2.0",
     "pytest-cov>=7.1.0",
-    "ruff>=0.16.9",
-    "mypy>=2.3.1",
+    "ruff>=0.17.6",
+    "mypy>=2.4.1",
     "types-PyYAML>=6.0.0",
 ]
 
