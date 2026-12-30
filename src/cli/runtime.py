@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import os
 from collections.abc import Callable
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
@@ -26,9 +27,32 @@ from .json_output import (
 try:
     CLI_VERSION = version("hyperliquid-cli")
 except PackageNotFoundError:
-    CLI_VERSION = "0.4.2"
+    CLI_VERSION = "0.4.3"
 
-default_config_path = Path.home() / ".hyperliquid-cli" / "config.yaml"
+
+def get_default_config_path() -> Path:
+    """Resolve the default configuration file path using XDG_CONFIG_HOME or ~/.config."""
+    xdg_config_home = os.environ.get("XDG_CONFIG_HOME", "").strip()
+    if xdg_config_home:
+        candidate = Path(xdg_config_home).expanduser()
+        if candidate.is_absolute():
+            return candidate / "hyperliquid-cli" / "config.yaml"
+    return Path.home() / ".config" / "hyperliquid-cli" / "config.yaml"
+
+
+_IMPORT_DEFAULT_CONFIG_PATH = get_default_config_path()
+default_config_path = _IMPORT_DEFAULT_CONFIG_PATH
+
+
+def resolve_config_path(config_path: Path | None) -> Path:
+    """Return explicit ``config_path`` or resolve the current default configuration path."""
+    if config_path is not None:
+        return config_path
+    # Honor runtime.default_config_path overrides in tests while still reading
+    # XDG_CONFIG_HOME dynamically when default_config_path has not been replaced.
+    if default_config_path != _IMPORT_DEFAULT_CONFIG_PATH:
+        return default_config_path
+    return get_default_config_path()
 
 
 class CliValidationError(ValueError):
@@ -73,7 +97,7 @@ def resolve_options(
 def load_cli_config(options: CliRuntimeOptions, *, require_address: bool) -> Config:
     """Load CLI configuration respecting explicit ``--config`` and default fallback."""
     explicit_config = options.config_path is not None
-    target_path = options.config_path if explicit_config else default_config_path
+    target_path = resolve_config_path(options.config_path)
     return Config.load_for_cli(
         target_path,
         address=options.address,

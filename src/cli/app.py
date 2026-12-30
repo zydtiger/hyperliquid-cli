@@ -59,7 +59,7 @@ def default_run(
             raise typer.Exit(EXIT_VALIDATION_ERROR)
 
         explicit_config = config_path is not None
-        target_path = config_path if config_path is not None else runtime.default_config_path
+        target_path = runtime.resolve_config_path(config_path)
         launch_cli(
             target_path,
             address=address,

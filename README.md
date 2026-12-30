@@ -1,6 +1,6 @@
 # Hyperliquid CLI
 
-[![Version](https://img.shields.io/badge/version-0.4.2-blue)](https://github.com/zydtiger/hyperliquid-cli)
+[![Version](https://img.shields.io/badge/version-0.4.3-blue)](https://github.com/zydtiger/hyperliquid-cli)
 [![Python](https://img.shields.io/badge/python-3.11+-blue)](https://python.org)
 [![License](https://img.shields.io/badge/license-AGPL%20v3-green)](LICENSE)
 [![Build](https://img.shields.io/github/actions/workflow/status/zydtiger/hyperliquid-cli/ci.yml)](https://github.com/zydtiger/hyperliquid-cli/actions)
@@ -32,7 +32,8 @@ source .venv/bin/activate
 ### Setup Configuration
 
 ```bash
-# Create a default configuration file at ~/.hyperliquid-cli/config.yaml
+# Create a default configuration file at $XDG_CONFIG_HOME/hyperliquid-cli/config.yaml
+# (falling back to ~/.config/hyperliquid-cli/config.yaml)
 hyperliquid-cli create-config
 
 # Overwrite an existing configuration file non-interactively
@@ -47,7 +48,7 @@ Read-only public commands (`coins`, `info`, `watch`, `status`) work without a co
 
 Global options can be placed either before or after the subcommand name:
 
-- `-c, --config PATH`: Custom configuration file path (defaults to `~/.hyperliquid-cli/config.yaml`)
+- `-c, --config PATH`: Custom configuration file path (defaults to `$XDG_CONFIG_HOME/hyperliquid-cli/config.yaml`, falling back to `~/.config/hyperliquid-cli/config.yaml`)
 - `--address 0x...`: Override the Hyperliquid account address
 - `--network mainnet|testnet`: Override the Hyperliquid network
 - `--json`: Emit exactly one compact JSON object to stdout (silencing logs and progress output)
@@ -165,7 +166,7 @@ hyperliquid> quit               # Exit the CLI
 
 ## Configuration
 
-The default configuration file is `~/.hyperliquid-cli/config.yaml` (see `config.example.yaml`):
+The default configuration file is `$XDG_CONFIG_HOME/hyperliquid-cli/config.yaml`, falling back to `~/.config/hyperliquid-cli/config.yaml` when `XDG_CONFIG_HOME` is unset or empty (see `config.example.yaml`):
 
 ```yaml
 hyperliquid:

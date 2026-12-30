@@ -122,9 +122,7 @@ def register_system_commands(app: typer.Typer) -> None:
             raise typer.Exit(EXIT_VALIDATION_ERROR)
 
         explicit_config = opts.config_path is not None
-        target_path = (
-            opts.config_path if opts.config_path is not None else runtime.default_config_path
-        )
+        target_path = runtime.resolve_config_path(opts.config_path)
         launch_cli(
             target_path,
             address=opts.address,
@@ -152,9 +150,7 @@ def register_system_commands(app: typer.Typer) -> None:
             network=network,
             json_output=json_output,
         )
-        target_path = (
-            opts.config_path if opts.config_path is not None else runtime.default_config_path
-        )
+        target_path = runtime.resolve_config_path(opts.config_path)
 
         try:
             existed = target_path.exists()

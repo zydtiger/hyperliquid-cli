@@ -300,3 +300,71 @@ def test_status_works_without_config_file(
     assert payload["data"]["account_address"] is None
     assert payload["data"]["has_private_key"] is False
     assert payload["data"]["connected"] is True
+
+
+def test_default_config_path_uses_xdg_config_home(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    xdg_dir = tmp_path / "xdg-config"
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(xdg_dir))
+    expected = xdg_dir / "hyperliquid-cli" / "config.yaml"
+
+    assert runtime_module.get_default_config_path() == expected
+
+    result = runner.invoke(app_module.app, ["create-config", "--json"])
+    assert result.exit_code == 0
+    payload = json.loads(result.stdout)
+    assert payload["data"]["path"] == str(expected)
+    assert expected.exists()
+
+
+@pytest.mark.parametrize("xdg_value", [None, "", "   ", "relative/xdg"])
+def test_default_config_path_falls_back_to_dot_config(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    xdg_value: str | None,
+) -> None:
+    monkeypatch.setattr(Path, "home", classmethod(lambda _cls: tmp_path))
+    if xdg_value is None:
+        monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+    else:
+        monkeypatch.setenv("XDG_CONFIG_HOME", xdg_value)
+
+    expected = tmp_path / ".config" / "hyperliquid-cli" / "config.yaml"
+    assert runtime_module.get_default_config_path() == expected
+
+    result = runner.invoke(app_module.app, ["create-config", "--json"])
+    assert result.exit_code == 0
+    payload = json.loads(result.stdout)
+    assert payload["data"]["path"] == str(expected)
+    assert expected.exists()
+
+
+def test_explicit_config_option_overrides_xdg_config_home(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    xdg_dir = tmp_path / "xdg-config"
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(xdg_dir))
+
+    explicit_path = tmp_path / "custom" / "override.yaml"
+    result = runner.invoke(app_module.app, ["create-config", "-c", str(explicit_path), "--json"])
+    assert result.exit_code == 0
+    payload = json.loads(result.stdout)
+    assert payload["data"]["path"] == str(explicit_path)
+    assert explicit_path.exists()
+    assert not (xdg_dir / "hyperliquid-cli" / "config.yaml").exists()
+
+    explicit_path.write_text(
+        "hyperliquid:\n"
+        "  account_address: '0x1234567890123456789012345678901234567890'\n"
+        "  network: testnet\n",
+        encoding="utf-8",
+    )
+    loaded = runtime_module.load_cli_config(
+        runtime_module.CliRuntimeOptions(config_path=explicit_path),
+        require_address=True,
+    )
+    assert loaded.hyperliquid.account_address == "0x1234567890123456789012345678901234567890"
+    assert loaded.hyperliquid.network == NetworkType.TESTNET
