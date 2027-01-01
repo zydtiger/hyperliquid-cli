@@ -26,8 +26,8 @@ dependencies = [
     "eth-account>=0.13.0",
     "prompt_toolkit>=3.0.53",
     "requests>=2.34.2",
-    "python-dotenv>=1.2.4",
-    "typer>=0.29.3",
+    "python-dotenv>=1.2.5",
+    "typer>=0.30.3",
     "pydantic>=2.14.4",
     "PyYAML>=6.0.0",
     "httpx>=0.29.0",
@@ -35,16 +35,16 @@ dependencies = [
     # Keep security fixes in effect for wheel installs that do not use uv.lock.
     "certifi>=2026.11.20",
     "msgpack>=1.2.4",
-    "pygments>=2.21.0",
-    "urllib3>=2.8.0",
+    "pygments>=2.21.1",
+    "urllib3>=2.8.1",
 ]
 
 [dependency-groups]
 dev = [
     "pytest>=9.2.0",
     "pytest-cov>=7.1.0",
-    "ruff>=0.17.6",
-    "mypy>=2.4.1",
+    "ruff>=0.17.8",
+    "mypy>=2.5.0",
     "types-PyYAML>=6.0.0",
 ]
 
